@@ -12,11 +12,21 @@ import {
     where,
     writeBatch
 } from "firebase/firestore";
-import { db } from "../firebase";
+import { db, getFirebaseAppCheckToken } from "../firebase";
 import { useUser, type UserProfile } from "./UserContext";
 import type { User } from "firebase/auth";
+import { fetchTwilioTexts, type TwilioTextHistoryItem } from "../twilioHistory";
+
+const apiUrl = import.meta.env.VITE_API_URL ?? "https://api.partyline.lucasbacchi.com";
 
 export type TenantRole = "owner" | "admin" | "member" | "viewer";
+
+export const ROLE_RANK: Record<TenantRole, number> = {
+    viewer: 0,
+    member: 1,
+    admin: 2,
+    owner: 3
+};
 
 export type PhoneNumberItem = {
     id: string;
@@ -116,6 +126,9 @@ type AppContextType = {
     revokeInvite: (inviteId: string) => Promise<void>;
     joinOrganizationByCode: (code: string) => Promise<boolean>;
     leaveOrganization: (tenantId: string) => Promise<void>;
+    softDeleteTenant: (tenantId: string) => Promise<void>;
+    restoreTenant: (tenantId: string) => Promise<void>;
+    getDeletedTenants: () => Promise<Array<{ id: string; name: string; role: TenantRole; deletedAt?: string }>>;
     respondToUserInvite: (inviteId: string, accept: boolean) => Promise<void>;
     // Passthroughs from user context for convenience
     user: User | null;
@@ -123,6 +136,16 @@ type AppContextType = {
     isAuthLoading: boolean;
     updateUserProfile: (profile: Partial<UserProfile>) => Promise<void>;
     toggleWebCalls: () => Promise<void>;
+    // SMS inbox & per-user unread tracking
+    smsMessages: TwilioTextHistoryItem[];
+    isLoadingSms: boolean;
+    smsError: string | null;
+    unreadSmsCount: number;
+    isSmsMessageUnread: (msg: TwilioTextHistoryItem) => boolean;
+    markContactAsRead: (contactNumber: string, upToTimestamp?: number) => Promise<void>;
+    markAllSmsAsRead: () => Promise<void>;
+    refreshSmsMessages: () => Promise<void>;
+    prependSmsMessage: (msg: TwilioTextHistoryItem) => void;
 };
 
 const DEFAULT_SETTINGS: OrgSettings = {
@@ -152,6 +175,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const [isLoadingTenants, setIsLoadingTenants] = useState(true);
     const [isLoadingMembers, setIsLoadingMembers] = useState(false);
 
+    // SMS Inbox & per-user unread tracking state
+    const [smsMessages, setSmsMessages] = useState<TwilioTextHistoryItem[]>([]);
+    const [isLoadingSms, setIsLoadingSms] = useState(false);
+    const [smsError, setSmsError] = useState<string | null>(null);
+    const [smsReadUntilByContact, setSmsReadUntilByContact] = useState<Record<string, number>>({});
+
     // 1. Listen to real organizations user belongs to in Firestore: users/{uid}/memberships
     useEffect(() => {
         if (!user) {
@@ -169,14 +198,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const unsubscribe = onSnapshot(
             membershipsRef,
             (snapshot) => {
-                const loadedTenants = snapshot.docs.map((docSnap) => {
-                    const data = docSnap.data();
-                    return {
-                        id: docSnap.id,
-                        name: data.tenantName || data.name || "Organization",
-                        role: (data.role as TenantRole) || "member"
-                    };
-                });
+                const loadedTenants = snapshot.docs
+                    .filter((docSnap) => {
+                        const data = docSnap.data();
+                        return !data.isDeleted && data.status !== "deleted";
+                    })
+                    .map((docSnap) => {
+                        const data = docSnap.data();
+                        return {
+                            id: docSnap.id,
+                            name: data.tenantName || data.name || "Organization",
+                            role: (data.role as TenantRole) || "member"
+                        };
+                    });
 
                 setTenants(loadedTenants);
                 setIsLoadingTenants(false);
@@ -257,24 +291,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const unsubscribe = onSnapshot(
             membersRef,
             (snapshot) => {
-                const loadedMembers: OrgMember[] = snapshot.docs.map((d) => {
-                    const data = d.data();
-                    const joined = data.joinedAt?.toDate
-                        ? data.joinedAt.toDate().toISOString().split("T")[0]
-                        : typeof data.joinedAt === "string"
-                          ? data.joinedAt.split("T")[0]
-                          : "Recently";
+                const loadedMembers: OrgMember[] = snapshot.docs
+                    .filter((d) => !d.data().isDeleted && d.data().status !== "deleted")
+                    .map((d) => {
+                        const data = d.data();
+                        const joined = data.joinedAt?.toDate
+                            ? data.joinedAt.toDate().toISOString().split("T")[0]
+                            : typeof data.joinedAt === "string"
+                              ? data.joinedAt.split("T")[0]
+                              : "Recently";
 
-                    return {
-                        uid: d.id,
-                        displayName: data.displayName || "Member",
-                        email: data.email || "",
-                        phoneNumber: data.phoneNumber || "",
-                        role: (data.role as TenantRole) || "member",
-                        active: data.active !== false,
-                        joinedAt: joined
-                    };
-                });
+                        return {
+                            uid: d.id,
+                            displayName: data.displayName || "Member",
+                            email: data.email || "",
+                            phoneNumber: data.phoneNumber || "",
+                            role: (data.role as TenantRole) || "member",
+                            active: data.active !== false,
+                            joinedAt: joined
+                        };
+                    });
 
                 setMembers(loadedMembers);
                 setIsLoadingMembers(false);
@@ -300,6 +336,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             invitesRef,
             (snapshot) => {
                 const loadedInvites: OrgInvite[] = snapshot.docs
+                    .filter((d) => !d.data().isDeleted && d.data().status !== "deleted")
                     .map((d) => {
                         const data = d.data();
                         const created = data.createdAt?.toDate
@@ -456,9 +493,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return tenantId;
     };
 
+    const requireAdminRole = () => {
+        const role = currentTenant?.userRole;
+        if (role !== "owner" && role !== "admin") {
+            throw new Error("Only organization owners and admins can perform this action.");
+        }
+        return role;
+    };
+
     // 7. Update organization settings in Firestore
     const updateOrgSettings = async (newSettings: Partial<OrgSettings>) => {
         if (!currentTenant?.id) return;
+        requireAdminRole();
 
         const tenantDocRef = doc(db, "tenants", currentTenant.id);
         await updateDoc(tenantDocRef, {
@@ -473,6 +519,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // 8. Add phone number in Firestore
     const addPhoneNumber = async (phone: { number: string; label: string; isPrimary?: boolean }) => {
         if (!currentTenant?.id) return;
+        requireAdminRole();
 
         const newItem: PhoneNumberItem = {
             id: `pn-${Date.now()}`,
@@ -497,6 +544,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // 9. Remove phone number in Firestore
     const removePhoneNumber = async (id: string) => {
         if (!currentTenant?.id) return;
+        requireAdminRole();
 
         const remaining = currentTenant.phoneNumbers.filter((p) => p.id !== id);
         if (remaining.length > 0 && !remaining.some((p) => p.isPrimary)) {
@@ -513,6 +561,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // 10. Set primary phone number
     const setPrimaryPhoneNumber = async (id: string) => {
         if (!currentTenant?.id) return;
+        requireAdminRole();
 
         const updatedNumbers = currentTenant.phoneNumbers.map((p) => ({
             ...p,
@@ -534,6 +583,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         role: TenantRole;
     }) => {
         if (!currentTenant?.id) return;
+        const actorRole = requireAdminRole();
+        if (ROLE_RANK[member.role] > ROLE_RANK[actorRole]) {
+            throw new Error("You cannot add a member with a role higher than your own.");
+        }
 
         // Generate or resolve a member ID
         const memberUid = `mem-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -565,6 +618,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
     ) => {
         if (!currentTenant?.id) return;
+        const actorRole = requireAdminRole();
+        const targetMember = members.find((m) => m.uid === uid);
+        if (targetMember && ROLE_RANK[targetMember.role] > ROLE_RANK[actorRole]) {
+            throw new Error("You cannot modify a team member with a higher role than your own.");
+        }
+        if (updates.role !== undefined && ROLE_RANK[updates.role] > ROLE_RANK[actorRole]) {
+            throw new Error("You cannot assign a role higher than your own.");
+        }
 
         const memberDocRef = doc(db, "tenants", currentTenant.id, "members", uid);
         const dataToUpdate: Record<string, unknown> = {
@@ -617,6 +678,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // 14. Remove member
     const removeMember = async (uid: string) => {
         if (!currentTenant?.id) return;
+        const actorRole = requireAdminRole();
+        const targetMember = members.find((m) => m.uid === uid);
+        if (targetMember && ROLE_RANK[targetMember.role] > ROLE_RANK[actorRole]) {
+            throw new Error("You cannot remove a team member with a higher role than your own.");
+        }
 
         const memberDocRef = doc(db, "tenants", currentTenant.id, "members", uid);
         await deleteDoc(memberDocRef);
@@ -628,6 +694,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // 15. Create shareable invite
     const createInvite = async (role: TenantRole): Promise<string> => {
         if (!currentTenant?.id || !user) throw new Error("Organization required.");
+        const actorRole = requireAdminRole();
+        if (ROLE_RANK[role] > ROLE_RANK[actorRole]) {
+            throw new Error("You cannot create an invite for a role higher than your own.");
+        }
 
         const prefix = currentTenant.name
             .slice(0, 3)
@@ -766,12 +836,338 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
     };
 
+    // 19. Soft delete organization and all its records
+    const softDeleteTenant = async (tenantId: string) => {
+        if (!user) return;
+        const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+        const res = await fetch(`${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}`, {
+            method: "DELETE",
+            headers: {
+                Authorization: `Bearer ${idToken}`,
+                "X-Firebase-AppCheck": appCheckToken
+            }
+        });
+
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || "Failed to delete organization.");
+        }
+
+        try {
+            const now = new Date();
+            const batch = writeBatch(db);
+            batch.set(
+                doc(db, "users", user.uid, "memberships", tenantId),
+                { isDeleted: true, status: "deleted", deletedAt: now },
+                { merge: true }
+            );
+            batch.set(
+                doc(db, "tenants", tenantId),
+                { isDeleted: true, status: "deleted", deletedAt: now },
+                { merge: true }
+            );
+            await batch.commit();
+        } catch {
+            // Handled by backend
+        }
+
+        if (currentTenant?.id === tenantId) {
+            const remaining = tenants.filter((t) => t.id !== tenantId);
+            if (remaining.length > 0) {
+                switchTenant(remaining[0].id);
+            } else {
+                setCurrentTenant(null);
+            }
+        }
+    };
+
+    // 20. Restore soft-deleted organization and its records
+    const restoreTenant = async (tenantId: string) => {
+        if (!user) return;
+        const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+        const res = await fetch(`${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}/restore`, {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${idToken}`,
+                "X-Firebase-AppCheck": appCheckToken
+            }
+        });
+
+        if (!res.ok) {
+            const errData = await res.json().catch(() => ({}));
+            throw new Error(errData.error || "Failed to restore organization.");
+        }
+
+        try {
+            const batch = writeBatch(db);
+            batch.set(
+                doc(db, "users", user.uid, "memberships", tenantId),
+                { isDeleted: false, status: "active", deletedAt: null },
+                { merge: true }
+            );
+            batch.set(
+                doc(db, "tenants", tenantId),
+                { isDeleted: false, status: "active", deletedAt: null },
+                { merge: true }
+            );
+            await batch.commit();
+        } catch {
+            // Handled by backend
+        }
+
+        switchTenant(tenantId);
+    };
+
+    // 21. Query soft-deleted organizations for current user
+    const getDeletedTenants = async () => {
+        if (!user) return [];
+        try {
+            const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+            const res = await fetch(`${apiUrl}/api/tenants?includeDeleted=true`, {
+                headers: {
+                    Authorization: `Bearer ${idToken}`,
+                    "X-Firebase-AppCheck": appCheckToken
+                }
+            });
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data.tenants)) {
+                    return data.tenants
+                        .filter((t: { isDeleted?: boolean }) => t.isDeleted === true)
+                        .map((t: { id: string; name: string; userRole?: TenantRole; deletedAt?: string }) => ({
+                            id: t.id,
+                            name: t.name || "Organization",
+                            role: t.userRole || "member",
+                            deletedAt: t.deletedAt
+                        }));
+                }
+            }
+        } catch (e) {
+            console.warn("Failed to fetch deleted tenants from API:", e);
+        }
+
+        try {
+            const snap = await getDocs(collection(db, "users", user.uid, "memberships"));
+            return snap.docs
+                .filter((d) => d.data().isDeleted === true || d.data().status === "deleted")
+                .map((d) => ({
+                    id: d.id,
+                    name: d.data().tenantName || d.data().name || "Organization",
+                    role: (d.data().role as TenantRole) || "member",
+                    deletedAt: d.data().deletedAt
+                }));
+        } catch {
+            return [];
+        }
+    };
+
     const respondToUserInvite = async (inviteId: string, accept: boolean) => {
         const invite = userInvites.find((i) => i.id === inviteId);
         if (invite && accept) {
             await joinOrganizationByCode(invite.tenantId);
         }
         setUserInvites((prev) => prev.filter((i) => i.id !== inviteId));
+    };
+
+    // Listen to per-user SMS read state in Firestore: tenants/{tenantId}/smsReadState/{uid}
+    useEffect(() => {
+        if (!currentTenant?.id || !user?.uid) {
+            setSmsReadUntilByContact({});
+            return;
+        }
+
+        const readStateRef = doc(db, "tenants", currentTenant.id, "smsReadState", user.uid);
+        const unsubscribe = onSnapshot(
+            readStateRef,
+            (snapshot) => {
+                if (snapshot.exists()) {
+                    const data = snapshot.data();
+                    const map = data?.readUntilByContact;
+                    if (map && typeof map === "object") {
+                        setSmsReadUntilByContact(map as Record<string, number>);
+                    } else {
+                        setSmsReadUntilByContact({});
+                    }
+                } else {
+                    setSmsReadUntilByContact({});
+                }
+            },
+            (err) => {
+                console.warn("SMS read state listener error:", err);
+            }
+        );
+
+        return () => unsubscribe();
+    }, [currentTenant?.id, user?.uid]);
+
+    const refreshSmsMessages = async () => {
+        if (!currentTenant?.id || !user) {
+            setSmsMessages([]);
+            setSmsError(null);
+            setIsLoadingSms(false);
+            return;
+        }
+        setIsLoadingSms(true);
+        setSmsError(null);
+        try {
+            const list = await fetchTwilioTexts(user, currentTenant.id);
+            setSmsMessages(list);
+        } catch (caught: unknown) {
+            setSmsError(caught instanceof Error ? caught.message : "Unable to load text history.");
+        } finally {
+            setIsLoadingSms(false);
+        }
+    };
+
+    // Fetch SMS messages on tenant/user change and poll every 30s for unread badge updates
+    useEffect(() => {
+        if (isLoadingTenants) return;
+        if (!currentTenant?.id || !user) {
+            setSmsMessages([]);
+            setSmsError(null);
+            setIsLoadingSms(false);
+            return;
+        }
+
+        const controller = new AbortController();
+        setIsLoadingSms(true);
+        setSmsError(null);
+
+        fetchTwilioTexts(user, currentTenant.id, controller.signal)
+            .then((list) => {
+                setSmsMessages(list);
+            })
+            .catch((caught: unknown) => {
+                if (!controller.signal.aborted) {
+                    setSmsError(caught instanceof Error ? caught.message : "Unable to load text history.");
+                }
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) setIsLoadingSms(false);
+            });
+
+        const intervalId = window.setInterval(() => {
+            fetchTwilioTexts(user, currentTenant.id)
+                .then((list) => setSmsMessages(list))
+                .catch(() => {
+                    // Ignore background poll errors
+                });
+        }, 30_000);
+
+        return () => {
+            controller.abort();
+            window.clearInterval(intervalId);
+        };
+    }, [currentTenant?.id, isLoadingTenants, user]);
+
+    // Compute latest human reply timestamp per contact (direction === "outbound-api")
+    // Auto-replies (outbound-reply) do NOT mark inbound messages as read.
+    const latestReplyByContact = React.useMemo(() => {
+        const map = new Map<string, number>();
+        for (const msg of smsMessages) {
+            if (msg.direction === "outbound-api" && msg.to) {
+                const t = Date.parse(msg.sentAt || msg.createdAt || "") || 0;
+                const prev = map.get(msg.to) ?? 0;
+                if (t > prev) {
+                    map.set(msg.to, t);
+                }
+            }
+        }
+        return map;
+    }, [smsMessages]);
+
+    const isSmsMessageUnread = (msg: TwilioTextHistoryItem): boolean => {
+        if (msg.direction !== "inbound" || !msg.from) return false;
+        const msgTime = Date.parse(msg.sentAt || msg.createdAt || "") || 0;
+        const repliedUntil = latestReplyByContact.get(msg.from) ?? 0;
+        if (msgTime <= repliedUntil) return false;
+        const userReadUntil = smsReadUntilByContact[msg.from] ?? 0;
+        return msgTime > userReadUntil;
+    };
+
+    const unreadSmsCount = React.useMemo(() => {
+        let count = 0;
+        for (const msg of smsMessages) {
+            if (isSmsMessageUnread(msg)) count++;
+        }
+        return count;
+    }, [smsMessages, latestReplyByContact, smsReadUntilByContact]);
+
+    const markContactAsRead = async (contactNumber: string, upToTimestamp?: number) => {
+        if (!currentTenant?.id || !user?.uid || !contactNumber) return;
+
+        let maxTime = upToTimestamp ?? 0;
+        if (!maxTime) {
+            for (const msg of smsMessages) {
+                const contact = msg.direction === "inbound" ? msg.from : msg.to;
+                if (contact === contactNumber) {
+                    const t = Date.parse(msg.sentAt || msg.createdAt || "") || 0;
+                    if (t > maxTime) maxTime = t;
+                }
+            }
+        }
+        if (!maxTime) maxTime = Date.now();
+
+        const currentRead = smsReadUntilByContact[contactNumber] ?? 0;
+        if (maxTime <= currentRead) return;
+
+        setSmsReadUntilByContact((prev) => ({
+            ...prev,
+            [contactNumber]: maxTime
+        }));
+
+        try {
+            const readStateRef = doc(db, "tenants", currentTenant.id, "smsReadState", user.uid);
+            await setDoc(
+                readStateRef,
+                {
+                    readUntilByContact: {
+                        [contactNumber]: maxTime
+                    },
+                    updatedAt: new Date()
+                },
+                { merge: true }
+            );
+        } catch (err) {
+            console.warn("Failed to persist SMS read state:", err);
+        }
+    };
+
+    const markAllSmsAsRead = async () => {
+        if (!currentTenant?.id || !user?.uid) return;
+        const updates: Record<string, number> = {};
+
+        for (const msg of smsMessages) {
+            if (msg.direction === "inbound" && msg.from) {
+                const t = Date.parse(msg.sentAt || msg.createdAt || "") || 0;
+                const prev = updates[msg.from] ?? smsReadUntilByContact[msg.from] ?? 0;
+                if (t > prev) {
+                    updates[msg.from] = t;
+                }
+            }
+        }
+
+        if (Object.keys(updates).length === 0) return;
+
+        setSmsReadUntilByContact((prev) => ({ ...prev, ...updates }));
+
+        try {
+            const readStateRef = doc(db, "tenants", currentTenant.id, "smsReadState", user.uid);
+            await setDoc(
+                readStateRef,
+                {
+                    readUntilByContact: updates,
+                    updatedAt: new Date()
+                },
+                { merge: true }
+            );
+        } catch (err) {
+            console.warn("Failed to mark all SMS as read:", err);
+        }
+    };
+
+    const prependSmsMessage = (msg: TwilioTextHistoryItem) => {
+        setSmsMessages((prev) => [msg, ...prev]);
     };
 
     return (
@@ -799,12 +1195,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 revokeInvite,
                 joinOrganizationByCode,
                 leaveOrganization,
+                softDeleteTenant,
+                restoreTenant,
+                getDeletedTenants,
                 respondToUserInvite,
                 user,
                 userProfile,
                 isAuthLoading,
                 updateUserProfile,
-                toggleWebCalls
+                toggleWebCalls,
+                smsMessages,
+                isLoadingSms,
+                smsError,
+                unreadSmsCount,
+                isSmsMessageUnread,
+                markContactAsRead,
+                markAllSmsAsRead,
+                refreshSmsMessages,
+                prependSmsMessage
             }}
         >
             {children}

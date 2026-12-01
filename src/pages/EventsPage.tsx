@@ -225,34 +225,36 @@ export default function EventsPage() {
         const unsubscribe = onSnapshot(
             eventsRef,
             (snapshot) => {
-                const loadedEvents: Event[] = snapshot.docs.map((docSnap) => {
-                    const data = docSnap.data();
-                    const startDate = data.start?.toDate ? data.start.toDate() : new Date(data.start);
-                    const endDate = data.end?.toDate ? data.end.toDate() : new Date(data.end);
-                    const recEnd = data.recurrenceEndDate?.toDate
-                        ? data.recurrenceEndDate.toDate()
-                        : data.recurrenceEndDate
-                          ? new Date(data.recurrenceEndDate)
-                          : null;
+                const loadedEvents: Event[] = snapshot.docs
+                    .filter((docSnap) => !docSnap.data().isDeleted)
+                    .map((docSnap) => {
+                        const data = docSnap.data();
+                        const startDate = data.start?.toDate ? data.start.toDate() : new Date(data.start);
+                        const endDate = data.end?.toDate ? data.end.toDate() : new Date(data.end);
+                        const recEnd = data.recurrenceEndDate?.toDate
+                            ? data.recurrenceEndDate.toDate()
+                            : data.recurrenceEndDate
+                              ? new Date(data.recurrenceEndDate)
+                              : null;
 
-                    return {
-                        id: docSnap.id,
-                        title: data.title || "Rental Event",
-                        renterName: data.renterName || "",
-                        renterPhone: data.renterPhone || "",
-                        start: startDate,
-                        end: endDate,
-                        primaryUid: data.primaryUid || undefined,
-                        primaryName: data.primaryName || "",
-                        primaryPhone: data.primaryPhone || "",
-                        backupUid: data.backupUid || undefined,
-                        backupName: data.backupName || "",
-                        backupPhone: data.backupPhone || "",
-                        recurrence: (data.recurrence as RecurrenceType) || "none",
-                        daysOfWeek: Array.isArray(data.daysOfWeek) ? data.daysOfWeek : [],
-                        recurrenceEndDate: recEnd
-                    };
-                });
+                        return {
+                            id: docSnap.id,
+                            title: data.title || "Rental Event",
+                            renterName: data.renterName || "",
+                            renterPhone: data.renterPhone || "",
+                            start: startDate,
+                            end: endDate,
+                            primaryUid: data.primaryUid || undefined,
+                            primaryName: data.primaryName || "",
+                            primaryPhone: data.primaryPhone || "",
+                            backupUid: data.backupUid || undefined,
+                            backupName: data.backupName || "",
+                            backupPhone: data.backupPhone || "",
+                            recurrence: (data.recurrence as RecurrenceType) || "none",
+                            daysOfWeek: Array.isArray(data.daysOfWeek) ? data.daysOfWeek : [],
+                            recurrenceEndDate: recEnd
+                        };
+                    });
 
                 setEvents(loadedEvents);
                 setIsLoading(false);
@@ -341,7 +343,7 @@ export default function EventsPage() {
                                     : "Select or register an organization to schedule events."}
                             </p>
                         </div>
-                        {currentTenant && (
+                        {currentTenant && currentTenant.userRole !== "viewer" && (
                             <button
                                 onClick={() => setFormTarget("new")}
                                 className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-500 transition shadow-lg shadow-blue-500/20"

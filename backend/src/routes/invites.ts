@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
-import { db } from "../firebase.js";
-import { getTenantIdParam, getParam, parseRole, requireTenantAdmin } from "../middleware/tenantAuth.js";
+import { db, type TenantRole } from "../firebase.js";
+import { getTenantIdParam, getParam, parseRole, requireTenantAdmin, ROLE_RANK } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 
 const router = Router({ mergeParams: true });
@@ -53,7 +53,12 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         const uid = res.locals.user.uid;
         const { role, expiresInDays, targetEmail } = req.body ?? {};
 
+        const actorRole = (res.locals.tenantRole as TenantRole) ?? "member";
         const cleanRole = parseRole(role ?? "member");
+        if (ROLE_RANK[cleanRole] > ROLE_RANK[actorRole]) {
+            res.status(403).json({ error: "You cannot create an invite for a role higher than your own." });
+            return;
+        }
         const tenantDoc = await db.collection("tenants").doc(tenantId).get();
 
         if (!tenantDoc.exists) {

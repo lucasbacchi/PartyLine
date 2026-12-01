@@ -6,6 +6,7 @@
         "indexes": "firestore.indexes.json"
     },
     "hosting": {
+        "predeploy": ["npm run build"],
         "public": "build/client",
         "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
         "rewrites": [

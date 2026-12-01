@@ -6,7 +6,7 @@ import { signOut } from "firebase/auth";
 import { auth } from "../firebase";
 
 export default function Navbar() {
-    const { user, currentTenant, tenants, switchTenant, userProfile, toggleWebCalls } = useApp();
+    const { user, currentTenant, tenants, switchTenant, userProfile, toggleWebCalls, unreadSmsCount } = useApp();
     const location = useLocation();
     const navigate = useNavigate();
     const [isOrgMenuOpen, setIsOrgMenuOpen] = useState(false);
@@ -90,8 +90,18 @@ export default function Navbar() {
                                 Call History
                             </Link>
                             <Link to="/texts" className={linkClasses("/texts")}>
-                                <IconBell className="h-4 w-4" />
+                                <span className="relative">
+                                    <IconBell className="h-4 w-4" />
+                                    {unreadSmsCount > 0 && (
+                                        <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-blue-500 ring-2 ring-slate-950" />
+                                    )}
+                                </span>
                                 SMS Inbox
+                                {unreadSmsCount > 0 && (
+                                    <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow-sm shadow-blue-500/40">
+                                        {unreadSmsCount > 99 ? "99+" : unreadSmsCount}
+                                    </span>
+                                )}
                             </Link>
                             <Link to="/org/users" className={linkClasses("/org/users")}>
                                 <IconUsers className="h-4 w-4" />
@@ -365,7 +375,14 @@ export default function Navbar() {
                         <span className="text-xs">Calls</span>
                     </Link>
                     <Link to="/texts" className={linkClasses("/texts")}>
-                        <IconBell className="h-4 w-4" />
+                        <span className="relative">
+                            <IconBell className="h-4 w-4" />
+                            {unreadSmsCount > 0 && (
+                                <span className="absolute -right-1.5 -top-1.5 inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-blue-600 px-1 text-[9px] font-bold leading-none text-white ring-2 ring-slate-950">
+                                    {unreadSmsCount > 99 ? "99+" : unreadSmsCount}
+                                </span>
+                            )}
+                        </span>
                         <span className="text-xs">SMS</span>
                     </Link>
                     <Link to="/org/users" className={linkClasses("/org/users")}>

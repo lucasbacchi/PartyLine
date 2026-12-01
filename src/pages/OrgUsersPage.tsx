@@ -2,7 +2,7 @@ import { useState, useMemo } from "react";
 import { Link } from "react-router";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
-import { useApp, type TenantRole, type OrgMember } from "../context/AppContext";
+import { useApp, ROLE_RANK, type TenantRole, type OrgMember } from "../context/AppContext";
 import {
     IconBuilding,
     IconPlus,
@@ -80,6 +80,10 @@ export default function OrgUsersPage() {
     const [copiedCode, setCopiedCode] = useState<string | null>(null);
     const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+    const actorRole: TenantRole = currentTenant?.userRole ?? "viewer";
+    const isOwner = actorRole === "owner";
+    const canManageTeam = actorRole === "owner" || actorRole === "admin";
+
     const showToast = (msg: string) => {
         setToastMessage(msg);
         setTimeout(() => setToastMessage(null), 3000);
@@ -109,7 +113,7 @@ export default function OrgUsersPage() {
         setEditError("");
     };
 
-    const handleSaveEdit = async (e: React.FormEvent) => {
+    const handleSaveEdit = async (e: React.SubmitEvent<HTMLFormElement>) => {
         e.preventDefault();
         if (!memberToEdit) return;
         setEditError("");
@@ -135,7 +139,7 @@ export default function OrgUsersPage() {
         }
     };
 
-    const handleAddMember = async (e: React.FormEvent) => {
+    const handleAddMember = async (e: React.SubmitEvent<HTMLFormElement>) => {
         e.preventDefault();
         setAddError("");
         if (!newDisplayName.trim() || !newEmail.trim()) {
@@ -225,24 +229,30 @@ export default function OrgUsersPage() {
                                 </div>
 
                                 {/* Top Action Buttons */}
-                                <div className="flex flex-wrap items-center gap-3">
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsInviteModalOpen(true)}
-                                        className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition shadow-sm"
-                                    >
-                                        <IconCopy className="h-4 w-4 text-blue-400" />
-                                        Share Invite Link
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsAddModalOpen(true)}
-                                        className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-lg shadow-blue-500/20 hover:bg-blue-500 transition"
-                                    >
-                                        <IconPlus className="h-4 w-4" />
-                                        Add Team Member
-                                    </button>
-                                </div>
+                                {canManageTeam ? (
+                                    <div className="flex flex-wrap items-center gap-3">
+                                        <button
+                                            type="button"
+                                            onClick={() => setIsInviteModalOpen(true)}
+                                            className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition shadow-sm"
+                                        >
+                                            <IconCopy className="h-4 w-4 text-blue-400" />
+                                            Share Invite Link
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setIsAddModalOpen(true)}
+                                            className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-lg shadow-blue-500/20 hover:bg-blue-500 transition"
+                                        >
+                                            <IconPlus className="h-4 w-4" />
+                                            Add Team Member
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <span className="inline-flex items-center rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-400">
+                                        Read-Only Directory ({actorRole})
+                                    </span>
+                                )}
                             </div>
 
                             {/* Stats bar */}
@@ -384,51 +394,68 @@ export default function OrgUsersPage() {
 
                                                         <td className="px-6 py-4">
                                                             <div className="flex items-center gap-2">
-                                                                <select
-                                                                    value={m.role}
-                                                                    onChange={(e) =>
-                                                                        updateMemberRole(
-                                                                            m.uid,
-                                                                            e.target.value as TenantRole
-                                                                        )
-                                                                    }
-                                                                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold capitalize focus:outline-none ${
-                                                                        ROLE_BADGE_STYLE[m.role]
-                                                                    }`}
-                                                                >
-                                                                    <option
-                                                                        value="owner"
-                                                                        className="bg-slate-900 text-white"
+                                                                {canManageTeam &&
+                                                                ROLE_RANK[m.role] <= ROLE_RANK[actorRole] ? (
+                                                                    <select
+                                                                        value={m.role}
+                                                                        onChange={(e) =>
+                                                                            updateMemberRole(
+                                                                                m.uid,
+                                                                                e.target.value as TenantRole
+                                                                            )
+                                                                        }
+                                                                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold capitalize focus:outline-none ${
+                                                                            ROLE_BADGE_STYLE[m.role]
+                                                                        }`}
                                                                     >
-                                                                        Owner
-                                                                    </option>
-                                                                    <option
-                                                                        value="admin"
-                                                                        className="bg-slate-900 text-white"
+                                                                        {isOwner && (
+                                                                            <option
+                                                                                value="owner"
+                                                                                className="bg-slate-900 text-white"
+                                                                            >
+                                                                                Owner
+                                                                            </option>
+                                                                        )}
+                                                                        <option
+                                                                            value="admin"
+                                                                            className="bg-slate-900 text-white"
+                                                                        >
+                                                                            Admin
+                                                                        </option>
+                                                                        <option
+                                                                            value="member"
+                                                                            className="bg-slate-900 text-white"
+                                                                        >
+                                                                            Member
+                                                                        </option>
+                                                                        <option
+                                                                            value="viewer"
+                                                                            className="bg-slate-900 text-white"
+                                                                        >
+                                                                            Viewer
+                                                                        </option>
+                                                                    </select>
+                                                                ) : (
+                                                                    <span
+                                                                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold capitalize ${
+                                                                            ROLE_BADGE_STYLE[m.role]
+                                                                        }`}
                                                                     >
-                                                                        Admin
-                                                                    </option>
-                                                                    <option
-                                                                        value="member"
-                                                                        className="bg-slate-900 text-white"
-                                                                    >
-                                                                        Member
-                                                                    </option>
-                                                                    <option
-                                                                        value="viewer"
-                                                                        className="bg-slate-900 text-white"
-                                                                    >
-                                                                        Viewer
-                                                                    </option>
-                                                                </select>
+                                                                        {m.role}
+                                                                    </span>
+                                                                )}
                                                             </div>
                                                         </td>
 
                                                         <td className="px-6 py-4">
                                                             <button
                                                                 type="button"
+                                                                disabled={
+                                                                    !canManageTeam ||
+                                                                    ROLE_RANK[m.role] > ROLE_RANK[actorRole]
+                                                                }
                                                                 onClick={() => toggleMemberActive(m.uid, !m.active)}
-                                                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                                                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition disabled:opacity-60 disabled:cursor-default ${
                                                                     m.active
                                                                         ? "bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25"
                                                                         : "bg-slate-800 text-slate-400 hover:bg-slate-700"
@@ -448,29 +475,34 @@ export default function OrgUsersPage() {
                                                         </td>
 
                                                         <td className="px-6 py-4 text-right">
-                                                            <div className="flex items-center justify-end gap-1.5">
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => openEditModal(m)}
-                                                                    className="rounded-lg p-1.5 text-slate-400 hover:bg-blue-500/10 hover:text-blue-400 transition"
-                                                                    title="Edit member details"
-                                                                >
-                                                                    <IconEdit className="h-4 w-4" />
-                                                                </button>
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setMemberToDelete(m)}
-                                                                    disabled={
-                                                                        m.role === "owner" &&
-                                                                        members.filter((x) => x.role === "owner")
-                                                                            .length <= 1
-                                                                    }
-                                                                    className="rounded-lg p-1.5 text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition disabled:opacity-30 disabled:pointer-events-none"
-                                                                    title="Remove user from organization"
-                                                                >
-                                                                    <IconTrash className="h-4 w-4" />
-                                                                </button>
-                                                            </div>
+                                                            {canManageTeam &&
+                                                            ROLE_RANK[m.role] <= ROLE_RANK[actorRole] ? (
+                                                                <div className="flex items-center justify-end gap-1.5">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => openEditModal(m)}
+                                                                        className="rounded-lg p-1.5 text-slate-400 hover:bg-blue-500/10 hover:text-blue-400 transition"
+                                                                        title="Edit member details"
+                                                                    >
+                                                                        <IconEdit className="h-4 w-4" />
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setMemberToDelete(m)}
+                                                                        disabled={
+                                                                            m.role === "owner" &&
+                                                                            members.filter((x) => x.role === "owner")
+                                                                                .length <= 1
+                                                                        }
+                                                                        className="rounded-lg p-1.5 text-slate-400 hover:bg-red-500/10 hover:text-red-400 transition disabled:opacity-30 disabled:pointer-events-none"
+                                                                        title="Remove user from organization"
+                                                                    >
+                                                                        <IconTrash className="h-4 w-4" />
+                                                                    </button>
+                                                                </div>
+                                                            ) : (
+                                                                <span className="text-[11px] text-slate-600">—</span>
+                                                            )}
                                                         </td>
                                                     </tr>
                                                 );
@@ -481,112 +513,53 @@ export default function OrgUsersPage() {
                             </div>
                         </div>
 
-                        {/* Organization Invites Section */}
-                        <div className="mt-10">
-                            <div className="flex items-center justify-between mb-4">
-                                <div>
-                                    <h2 className="text-lg font-bold text-white">Active Shareable Invites</h2>
-                                    <p className="text-xs text-slate-400">
-                                        Teammates can enter these codes at sign-up to automatically join this
-                                        organization.
-                                    </p>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={handleCreateInvite}
-                                    className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition"
-                                >
-                                    <IconPlus className="h-3.5 w-3.5" />
-                                    Generate Code
-                                </button>
-                            </div>
-
-                            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                                {/* Default Master Org Code Card */}
-                                <div className="rounded-2xl border border-blue-500/30 bg-blue-500/5 p-4 shadow-sm flex flex-col justify-between">
+                        {/* Organization Invites Section (Admins & Owners only) */}
+                        {canManageTeam && (
+                            <div className="mt-10">
+                                <div className="flex items-center justify-between mb-4">
                                     <div>
-                                        <div className="flex items-center justify-between">
-                                            <span className="rounded bg-blue-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-300">
-                                                Organization Code
-                                            </span>
-                                            <span className="text-xs text-slate-400">Permanent</span>
-                                        </div>
-                                        <p className="mt-3 font-mono text-2xl font-bold tracking-wider text-white">
-                                            {currentTenant?.inviteCode || "HALL-8821"}
-                                        </p>
-                                        <p className="mt-1 text-xs text-slate-400">
-                                            Default code for onboarding members with default role.
+                                        <h2 className="text-lg font-bold text-white">Active Shareable Invites</h2>
+                                        <p className="text-xs text-slate-400">
+                                            Teammates can enter these codes at sign-up to automatically join this
+                                            organization.
                                         </p>
                                     </div>
-                                    <div className="mt-4 flex gap-2">
-                                        <button
-                                            type="button"
-                                            onClick={() =>
-                                                handleCopy(currentTenant?.inviteCode || "HALL-8821", "master-code")
-                                            }
-                                            className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-blue-600/30 border border-blue-500/40 px-3 py-1.5 text-xs font-medium text-blue-200 hover:bg-blue-600/40 transition"
-                                        >
-                                            {copiedCode === "master-code" ? (
-                                                <>
-                                                    <IconCheck className="h-3.5 w-3.5 text-green-400" />
-                                                    <span>Copied!</span>
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <IconCopy className="h-3.5 w-3.5" />
-                                                    <span>Copy Code</span>
-                                                </>
-                                            )}
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() =>
-                                                handleCopy(
-                                                    `${window.location.origin}/signup?type=join-org&invite=${currentTenant?.inviteCode || "HALL-8821"}`,
-                                                    "master-link"
-                                                )
-                                            }
-                                            className="flex items-center justify-center rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 transition"
-                                            title="Copy direct signup link"
-                                        >
-                                            {copiedCode === "master-link" ? "Link Copied" : "Copy Link"}
-                                        </button>
-                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={handleCreateInvite}
+                                        className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition"
+                                    >
+                                        <IconPlus className="h-3.5 w-3.5" />
+                                        Generate Code
+                                    </button>
                                 </div>
 
-                                {/* Generated Invites */}
-                                {invites.map((inv) => (
-                                    <div
-                                        key={inv.id}
-                                        className="rounded-2xl border border-slate-800 bg-slate-900 p-4 shadow-sm flex flex-col justify-between"
-                                    >
+                                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                                    {/* Default Master Org Code Card */}
+                                    <div className="rounded-2xl border border-blue-500/30 bg-blue-500/5 p-4 shadow-sm flex flex-col justify-between">
                                         <div>
                                             <div className="flex items-center justify-between">
-                                                <span
-                                                    className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${ROLE_BADGE_STYLE[inv.role]}`}
-                                                >
-                                                    {inv.role} Role
+                                                <span className="rounded bg-blue-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-300">
+                                                    Organization Code
                                                 </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => revokeInvite(inv.id)}
-                                                    className="text-xs text-red-400 hover:text-red-300"
-                                                >
-                                                    Revoke
-                                                </button>
+                                                <span className="text-xs text-slate-400">Permanent</span>
                                             </div>
-                                            <p className="mt-3 font-mono text-xl font-bold tracking-wider text-white">
-                                                {inv.code}
+                                            <p className="mt-3 font-mono text-2xl font-bold tracking-wider text-white">
+                                                {currentTenant?.inviteCode || "HALL-8821"}
                                             </p>
-                                            <p className="mt-1 text-xs text-slate-400">Expires: {inv.expiresAt}</p>
+                                            <p className="mt-1 text-xs text-slate-400">
+                                                Default code for onboarding members with default role.
+                                            </p>
                                         </div>
                                         <div className="mt-4 flex gap-2">
                                             <button
                                                 type="button"
-                                                onClick={() => handleCopy(inv.code, inv.id)}
-                                                className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 transition"
+                                                onClick={() =>
+                                                    handleCopy(currentTenant?.inviteCode || "HALL-8821", "master-code")
+                                                }
+                                                className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-blue-600/30 border border-blue-500/40 px-3 py-1.5 text-xs font-medium text-blue-200 hover:bg-blue-600/40 transition"
                                             >
-                                                {copiedCode === inv.id ? (
+                                                {copiedCode === "master-code" ? (
                                                     <>
                                                         <IconCheck className="h-3.5 w-3.5 text-green-400" />
                                                         <span>Copied!</span>
@@ -598,11 +571,72 @@ export default function OrgUsersPage() {
                                                     </>
                                                 )}
                                             </button>
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    handleCopy(
+                                                        `${window.location.origin}/signup?type=join-org&invite=${currentTenant?.inviteCode || "HALL-8821"}`,
+                                                        "master-link"
+                                                    )
+                                                }
+                                                className="flex items-center justify-center rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800 transition"
+                                                title="Copy direct signup link"
+                                            >
+                                                {copiedCode === "master-link" ? "Link Copied" : "Copy Link"}
+                                            </button>
                                         </div>
                                     </div>
-                                ))}
+
+                                    {/* Generated Invites */}
+                                    {invites.map((inv) => (
+                                        <div
+                                            key={inv.id}
+                                            className="rounded-2xl border border-slate-800 bg-slate-900 p-4 shadow-sm flex flex-col justify-between"
+                                        >
+                                            <div>
+                                                <div className="flex items-center justify-between">
+                                                    <span
+                                                        className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${ROLE_BADGE_STYLE[inv.role]}`}
+                                                    >
+                                                        {inv.role} Role
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => revokeInvite(inv.id)}
+                                                        className="text-xs text-red-400 hover:text-red-300"
+                                                    >
+                                                        Revoke
+                                                    </button>
+                                                </div>
+                                                <p className="mt-3 font-mono text-xl font-bold tracking-wider text-white">
+                                                    {inv.code}
+                                                </p>
+                                                <p className="mt-1 text-xs text-slate-400">Expires: {inv.expiresAt}</p>
+                                            </div>
+                                            <div className="mt-4 flex gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleCopy(inv.code, inv.id)}
+                                                    className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 transition"
+                                                >
+                                                    {copiedCode === inv.id ? (
+                                                        <>
+                                                            <IconCheck className="h-3.5 w-3.5 text-green-400" />
+                                                            <span>Copied!</span>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <IconCopy className="h-3.5 w-3.5" />
+                                                            <span>Copy Code</span>
+                                                        </>
+                                                    )}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
                             </div>
-                        </div>
+                        )}
                     </main>
                 </>
             )}
@@ -668,7 +702,9 @@ export default function OrgUsersPage() {
                                 onChange={(e) => setEditRole(e.target.value as TenantRole)}
                                 className="mt-1 block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-blue-500 focus:outline-none"
                             >
-                                <option value="owner">Owner (Full control over organization & billing)</option>
+                                {isOwner && (
+                                    <option value="owner">Owner (Full control over organization & billing)</option>
+                                )}
                                 <option value="admin">Admin (Manage team, edit schedules & settings)</option>
                                 <option value="member">Member (Regular host on duty, answers calls)</option>
                                 <option value="viewer">Viewer (View-only schedule access)</option>

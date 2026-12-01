@@ -5,7 +5,7 @@ import { useApp } from "../context/AppContext";
 import { useWebRTCCall } from "../context/WebRTCCallContext";
 import { db } from "../firebase";
 import { collection, onSnapshot } from "firebase/firestore";
-import { fetchTwilioTexts, sendTwilioText, formatHistoryTimestamp, type TwilioTextHistoryItem } from "../twilioHistory";
+import { sendTwilioText, formatHistoryTimestamp, type TwilioTextHistoryItem } from "../twilioHistory";
 import { type Event, findMatchingEvent } from "./EventsPage";
 import {
     IconPhone,
@@ -49,12 +49,23 @@ function formatDayLabel(dateString: string | null): string {
 }
 
 export default function SMSInbox() {
-    const { currentTenant, isLoadingTenants, user, members } = useApp();
+    const {
+        currentTenant,
+        isLoadingTenants,
+        user,
+        members,
+        smsMessages: messages,
+        isLoadingSms: isLoading,
+        smsError: error,
+        unreadSmsCount,
+        isSmsMessageUnread,
+        markContactAsRead,
+        markAllSmsAsRead,
+        prependSmsMessage
+    } = useApp();
     const { startCall } = useWebRTCCall();
-    const [messages, setMessages] = useState<TwilioTextHistoryItem[]>([]);
+    const isViewer = currentTenant?.userRole === "viewer";
     const [events, setEvents] = useState<Event[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
 
     // View options
     const [viewMode, setViewMode] = useState<ViewMode>("sender");
@@ -89,34 +100,36 @@ export default function SMSInbox() {
         const unsubscribe = onSnapshot(
             eventsRef,
             (snapshot) => {
-                const loaded = snapshot.docs.map((docSnap) => {
-                    const data = docSnap.data();
-                    const startDate = data.start?.toDate ? data.start.toDate() : new Date(data.start);
-                    const endDate = data.end?.toDate ? data.end.toDate() : new Date(data.end);
-                    const recEnd = data.recurrenceEndDate?.toDate
-                        ? data.recurrenceEndDate.toDate()
-                        : data.recurrenceEndDate
-                          ? new Date(data.recurrenceEndDate)
-                          : null;
+                const loaded = snapshot.docs
+                    .filter((docSnap) => !docSnap.data().isDeleted)
+                    .map((docSnap) => {
+                        const data = docSnap.data();
+                        const startDate = data.start?.toDate ? data.start.toDate() : new Date(data.start);
+                        const endDate = data.end?.toDate ? data.end.toDate() : new Date(data.end);
+                        const recEnd = data.recurrenceEndDate?.toDate
+                            ? data.recurrenceEndDate.toDate()
+                            : data.recurrenceEndDate
+                              ? new Date(data.recurrenceEndDate)
+                              : null;
 
-                    return {
-                        id: docSnap.id,
-                        title: data.title || "Rental Event",
-                        renterName: data.renterName || "",
-                        renterPhone: data.renterPhone || "",
-                        start: startDate,
-                        end: endDate,
-                        primaryUid: data.primaryUid,
-                        primaryName: data.primaryName || "",
-                        primaryPhone: data.primaryPhone || "",
-                        backupUid: data.backupUid,
-                        backupName: data.backupName || "",
-                        backupPhone: data.backupPhone || "",
-                        recurrence: data.recurrence,
-                        daysOfWeek: data.daysOfWeek,
-                        recurrenceEndDate: recEnd
-                    } as Event;
-                });
+                        return {
+                            id: docSnap.id,
+                            title: data.title || "Rental Event",
+                            renterName: data.renterName || "",
+                            renterPhone: data.renterPhone || "",
+                            start: startDate,
+                            end: endDate,
+                            primaryUid: data.primaryUid,
+                            primaryName: data.primaryName || "",
+                            primaryPhone: data.primaryPhone || "",
+                            backupUid: data.backupUid,
+                            backupName: data.backupName || "",
+                            backupPhone: data.backupPhone || "",
+                            recurrence: data.recurrence,
+                            daysOfWeek: data.daysOfWeek,
+                            recurrenceEndDate: recEnd
+                        } as Event;
+                    });
                 setEvents(loaded);
             },
             (err) => console.warn("Failed to listen to events in SMS inbox:", err)
@@ -124,35 +137,6 @@ export default function SMSInbox() {
 
         return () => unsubscribe();
     }, [currentTenant?.id]);
-
-    // 2. Fetch SMS message history from Twilio
-    useEffect(() => {
-        if (isLoadingTenants) return;
-        if (!currentTenant || !user) {
-            setMessages([]);
-            setError(null);
-            setIsLoading(false);
-            return;
-        }
-
-        const controller = new AbortController();
-        setIsLoading(true);
-        setError(null);
-        fetchTwilioTexts(user, currentTenant.id, controller.signal)
-            .then((list) => {
-                setMessages(list);
-            })
-            .catch((caught: unknown) => {
-                if (!controller.signal.aborted) {
-                    setError(caught instanceof Error ? caught.message : "Unable to load text history.");
-                }
-            })
-            .finally(() => {
-                if (!controller.signal.aborted) setIsLoading(false);
-            });
-
-        return () => controller.abort();
-    }, [currentTenant?.id, isLoadingTenants, user]);
 
     // Scroll to bottom of conversation thread when new message or selection changes
     useEffect(() => {
@@ -196,6 +180,7 @@ export default function SMSInbox() {
             const contact = msg.direction === "inbound" ? msg.from : msg.to;
             if (!contact) continue;
 
+            const msgIsUnread = isSmsMessageUnread(msg);
             const existing = map.get(contact);
             if (!existing) {
                 map.set(contact, {
@@ -203,10 +188,13 @@ export default function SMSInbox() {
                     contactName: resolveContactName(contact),
                     lastMessage: msg,
                     messages: [msg],
-                    unreadCount: msg.direction === "inbound" ? 1 : 0
+                    unreadCount: msgIsUnread ? 1 : 0
                 });
             } else {
                 existing.messages.push(msg);
+                if (msgIsUnread) {
+                    existing.unreadCount += 1;
+                }
                 // Keep the most recent message as lastMessage
                 const curTime = Date.parse(existing.lastMessage.sentAt || existing.lastMessage.createdAt || "") || 0;
                 const newTime = Date.parse(msg.sentAt || msg.createdAt || "") || 0;
@@ -222,7 +210,7 @@ export default function SMSInbox() {
             const timeB = Date.parse(b.lastMessage.sentAt || b.lastMessage.createdAt || "") || 0;
             return timeB - timeA;
         });
-    }, [filteredMessages, members, events]);
+    }, [filteredMessages, members, events, isSmsMessageUnread]);
 
     // Auto-select first thread if none selected
     useEffect(() => {
@@ -256,6 +244,11 @@ export default function SMSInbox() {
         return dateGroups;
     }, [filteredMessages, events]);
 
+    const handleSelectThread = (contactNumber: string) => {
+        setSelectedContact(contactNumber);
+        void markContactAsRead(contactNumber);
+    };
+
     // Send SMS reply handler
     const handleSendReply = async (targetPhone: string, bodyText: string) => {
         if (!user || !currentTenant?.id) return;
@@ -266,8 +259,9 @@ export default function SMSInbox() {
 
         try {
             const sent = await sendTwilioText(user, currentTenant.id, targetPhone, bodyText.trim());
-            // Prepend/append optimistically to messages list
-            setMessages((prev) => [sent, ...prev]);
+            // Prepend optimistically to messages list (also clears unread for everyone in org)
+            prependSmsMessage(sent);
+            void markContactAsRead(targetPhone);
             setReplyText("");
             setInlineReplyText("");
             setActiveInlineReplyId(null);
@@ -299,6 +293,11 @@ export default function SMSInbox() {
                         <h1 className="text-3xl font-bold text-white flex items-center gap-2">
                             <IconMessageSquare className="h-8 w-8 text-blue-500" />
                             SMS Inbox & Messages
+                            {unreadSmsCount > 0 && (
+                                <span className="ml-1 inline-flex items-center rounded-full bg-blue-600/20 border border-blue-500/40 px-2.5 py-0.5 text-xs font-semibold text-blue-300">
+                                    {unreadSmsCount} unread
+                                </span>
+                            )}
                         </h1>
                         <p className="mt-1 text-xs text-slate-400">
                             {currentTenant
@@ -307,8 +306,18 @@ export default function SMSInbox() {
                         </p>
                     </div>
 
-                    {/* View mode toggle */}
-                    <div className="flex items-center gap-2">
+                    {/* View mode toggle & Mark all as read */}
+                    <div className="flex flex-wrap items-center gap-2">
+                        {unreadSmsCount > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => void markAllSmsAsRead()}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-1.5 text-xs font-semibold text-blue-300 hover:bg-blue-500/20 transition cursor-pointer"
+                            >
+                                <IconCheckCircle className="h-3.5 w-3.5" />
+                                Mark all as read
+                            </button>
+                        )}
                         <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-1">
                             <button
                                 type="button"
@@ -388,42 +397,65 @@ export default function SMSInbox() {
                             <div className="divide-y divide-slate-800/60 overflow-y-auto max-h-145 flex-1">
                                 {threads.map((thread) => {
                                     const isSelected = selectedContact === thread.contactNumber;
+                                    const hasUnread = thread.unreadCount > 0;
                                     const name = thread.contactName;
 
                                     return (
                                         <button
                                             key={thread.contactNumber}
                                             type="button"
-                                            onClick={() => setSelectedContact(thread.contactNumber)}
+                                            onClick={() => handleSelectThread(thread.contactNumber)}
                                             className={`w-full p-4 text-left transition flex items-start gap-3 ${
                                                 isSelected
                                                     ? "bg-blue-600/15 border-l-4 border-blue-500"
-                                                    : "hover:bg-slate-800/50"
+                                                    : hasUnread
+                                                      ? "bg-blue-500/10 border-l-4 border-blue-400 hover:bg-blue-500/15"
+                                                      : "hover:bg-slate-800/50"
                                             }`}
                                         >
-                                            <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-slate-800 text-xs font-bold text-white border border-slate-700">
+                                            <div className="relative grid h-10 w-10 shrink-0 place-items-center rounded-full bg-slate-800 text-xs font-bold text-white border border-slate-700">
                                                 {name ? name.slice(0, 2).toUpperCase() : "📱"}
+                                                {hasUnread && (
+                                                    <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full bg-blue-500 ring-2 ring-slate-900" />
+                                                )}
                                             </div>
                                             <div className="min-w-0 flex-1">
-                                                <div className="flex items-center justify-between">
-                                                    <p className="font-semibold text-xs text-white truncate font-mono">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <p
+                                                        className={`text-xs truncate font-mono ${
+                                                            hasUnread
+                                                                ? "font-bold text-white"
+                                                                : "font-semibold text-slate-200"
+                                                        }`}
+                                                    >
                                                         {name || thread.contactNumber}
                                                     </p>
-                                                    <span className="text-[10px] text-slate-400 shrink-0 ml-1">
-                                                        {
-                                                            formatHistoryTimestamp(
-                                                                thread.lastMessage.sentAt ||
-                                                                    thread.lastMessage.createdAt
-                                                            ).split(",")[0]
-                                                        }
-                                                    </span>
+                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                        {hasUnread && (
+                                                            <span className="inline-flex items-center justify-center rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                                                                {thread.unreadCount}
+                                                            </span>
+                                                        )}
+                                                        <span className="text-[10px] text-slate-400">
+                                                            {
+                                                                formatHistoryTimestamp(
+                                                                    thread.lastMessage.sentAt ||
+                                                                        thread.lastMessage.createdAt
+                                                                ).split(",")[0]
+                                                            }
+                                                        </span>
+                                                    </div>
                                                 </div>
                                                 {name && (
                                                     <p className="text-[10px] font-mono text-slate-400 truncate">
                                                         {thread.contactNumber}
                                                     </p>
                                                 )}
-                                                <p className="mt-1 truncate text-xs text-slate-400 line-clamp-1">
+                                                <p
+                                                    className={`mt-1 truncate text-xs line-clamp-1 ${
+                                                        hasUnread ? "text-slate-100 font-medium" : "text-slate-400"
+                                                    }`}
+                                                >
                                                     {thread.lastMessage.direction === "outbound-api" && (
                                                         <span className="text-blue-400 font-medium">You: </span>
                                                     )}
@@ -458,24 +490,40 @@ export default function SMSInbox() {
                                             </p>
                                         </div>
 
-                                        {/* Call Back Button */}
-                                        <button
-                                            type="button"
-                                            onClick={() =>
-                                                startCall(activeThread.contactNumber, activeThread.contactName)
-                                            }
-                                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600/20 border border-emerald-500/30 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30 transition shadow cursor-pointer"
-                                            title={`Call back ${activeThread.contactNumber} from organization number`}
-                                        >
-                                            <IconPhone className="h-3.5 w-3.5" />
-                                            Call Back (WebRTC)
-                                        </button>
+                                        <div className="flex items-center gap-2">
+                                            {activeThread.unreadCount > 0 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void markContactAsRead(activeThread.contactNumber)}
+                                                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600/20 border border-blue-500/30 px-3 py-1.5 text-xs font-semibold text-blue-300 hover:bg-blue-600/30 transition cursor-pointer"
+                                                >
+                                                    <IconCheckCircle className="h-3.5 w-3.5" />
+                                                    Mark Read ({activeThread.unreadCount})
+                                                </button>
+                                            )}
+
+                                            {/* Call Back Button */}
+                                            {!isViewer && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        startCall(activeThread.contactNumber, activeThread.contactName)
+                                                    }
+                                                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600/20 border border-emerald-500/30 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30 transition shadow cursor-pointer"
+                                                    title={`Call back ${activeThread.contactNumber} from organization number`}
+                                                >
+                                                    <IconPhone className="h-3.5 w-3.5" />
+                                                    Call Back (WebRTC)
+                                                </button>
+                                            )}
+                                        </div>
                                     </div>
 
                                     {/* Messages Bubbles Stream */}
                                     <div className="flex-1 overflow-y-auto p-4 space-y-3.5 max-h-115 min-h-80 bg-slate-950/40">
                                         {activeThreadMessages.map((msg) => {
                                             const isOutbound = msg.direction !== "inbound";
+                                            const isUnread = isSmsMessageUnread(msg);
                                             const matchedEvent = findMatchingEvent(events, msg.sentAt || msg.createdAt);
 
                                             return (
@@ -495,13 +543,20 @@ export default function SMSInbox() {
                                                         className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-sm ${
                                                             isOutbound
                                                                 ? "bg-blue-600 text-white rounded-br-xs"
-                                                                : "bg-slate-800 text-slate-100 rounded-bl-xs border border-slate-700/60"
+                                                                : isUnread
+                                                                  ? "bg-blue-950/80 text-white rounded-bl-xs border-2 border-blue-500/70 shadow-md shadow-blue-500/10"
+                                                                  : "bg-slate-800 text-slate-100 rounded-bl-xs border border-slate-700/60"
                                                         }`}
                                                     >
                                                         <p className="whitespace-pre-wrap">{msg.body}</p>
                                                     </div>
 
                                                     <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400">
+                                                        {isUnread && (
+                                                            <span className="rounded bg-blue-500/20 border border-blue-500/40 px-1.5 py-0.2 text-[9px] font-bold uppercase text-blue-300">
+                                                                Unread
+                                                            </span>
+                                                        )}
                                                         <span>
                                                             {formatHistoryTimestamp(msg.sentAt || msg.createdAt)}
                                                         </span>
@@ -516,42 +571,48 @@ export default function SMSInbox() {
                                     </div>
 
                                     {/* Reply Textbox Box */}
-                                    <form
-                                        onSubmit={(e) => {
-                                            e.preventDefault();
-                                            handleSendReply(activeThread.contactNumber, replyText);
-                                        }}
-                                        className="border-t border-slate-800 p-3 bg-slate-950/80"
-                                    >
-                                        {replyError && (
-                                            <p className="mb-2 rounded-lg bg-red-500/10 border border-red-500/30 p-2 text-xs text-red-300">
-                                                {replyError}
-                                            </p>
-                                        )}
-                                        <div className="flex items-end gap-2">
-                                            <div className="flex-1 relative">
-                                                <textarea
-                                                    rows={2}
-                                                    value={replyText}
-                                                    onChange={(e) => setReplyText(e.target.value)}
-                                                    placeholder={`Type a text reply to ${activeThread.contactNumber}...`}
-                                                    maxLength={1600}
-                                                    className="w-full resize-none rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
-                                                />
-                                                <span className="absolute right-2.5 bottom-2 text-[10px] text-slate-400 font-mono">
-                                                    {replyText.length}/1600
-                                                </span>
-                                            </div>
-                                            <button
-                                                type="submit"
-                                                disabled={isSendingReply || !replyText.trim()}
-                                                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-500 transition shadow disabled:opacity-40"
-                                            >
-                                                <IconSend className="h-3.5 w-3.5" />
-                                                <span>{isSendingReply ? "Sending..." : "Send"}</span>
-                                            </button>
+                                    {isViewer ? (
+                                        <div className="border-t border-slate-800 px-4 py-3 bg-slate-950/80 text-xs text-slate-400">
+                                            View-only access: Viewers cannot send SMS replies or place calls.
                                         </div>
-                                    </form>
+                                    ) : (
+                                        <form
+                                            onSubmit={(e) => {
+                                                e.preventDefault();
+                                                handleSendReply(activeThread.contactNumber, replyText);
+                                            }}
+                                            className="border-t border-slate-800 p-3 bg-slate-950/80"
+                                        >
+                                            {replyError && (
+                                                <p className="mb-2 rounded-lg bg-red-500/10 border border-red-500/30 p-2 text-xs text-red-300">
+                                                    {replyError}
+                                                </p>
+                                            )}
+                                            <div className="flex items-end gap-2">
+                                                <div className="flex-1 relative">
+                                                    <textarea
+                                                        rows={2}
+                                                        value={replyText}
+                                                        onChange={(e) => setReplyText(e.target.value)}
+                                                        placeholder={`Type a text reply to ${activeThread.contactNumber}...`}
+                                                        maxLength={1600}
+                                                        className="w-full resize-none rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                                                    />
+                                                    <span className="absolute right-2.5 bottom-2 text-[10px] text-slate-400 font-mono">
+                                                        {replyText.length}/1600
+                                                    </span>
+                                                </div>
+                                                <button
+                                                    type="submit"
+                                                    disabled={isSendingReply || !replyText.trim()}
+                                                    className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-500 transition shadow disabled:opacity-40"
+                                                >
+                                                    <IconSend className="h-3.5 w-3.5" />
+                                                    <span>{isSendingReply ? "Sending..." : "Send"}</span>
+                                                </button>
+                                            </div>
+                                        </form>
+                                    )}
                                 </>
                             ) : (
                                 <div className="p-12 text-center text-xs text-slate-400">
@@ -604,6 +665,7 @@ export default function SMSInbox() {
                                             <div className="divide-y divide-slate-800/60">
                                                 {dayMessages.map((msg) => {
                                                     const isOutbound = msg.direction !== "inbound";
+                                                    const isUnread = isSmsMessageUnread(msg);
                                                     const partnerPhone = isOutbound ? msg.to : msg.from;
                                                     const partnerName = resolveContactName(partnerPhone);
                                                     const isReplyingInline = activeInlineReplyId === msg.sid;
@@ -611,11 +673,16 @@ export default function SMSInbox() {
                                                         events,
                                                         msg.sentAt || msg.createdAt
                                                     );
+                                                    const msgTime = Date.parse(msg.sentAt || msg.createdAt || "") || 0;
 
                                                     return (
                                                         <div
                                                             key={msg.sid}
-                                                            className="p-4 hover:bg-slate-800/30 transition"
+                                                            className={`p-4 transition ${
+                                                                isUnread
+                                                                    ? "bg-blue-500/10 border-l-4 border-l-blue-500 hover:bg-blue-500/15"
+                                                                    : "hover:bg-slate-800/30"
+                                                            }`}
                                                         >
                                                             <div className="flex flex-wrap items-start justify-between gap-2">
                                                                 <div>
@@ -629,6 +696,11 @@ export default function SMSInbox() {
                                                                         >
                                                                             {isOutbound ? "Outgoing" : "Incoming"}
                                                                         </span>
+                                                                        {isUnread && (
+                                                                            <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
+                                                                                Unread
+                                                                            </span>
+                                                                        )}
                                                                         <span className="font-mono text-xs font-semibold text-white">
                                                                             {partnerName
                                                                                 ? `${partnerName} (${partnerPhone})`
@@ -647,38 +719,61 @@ export default function SMSInbox() {
                                                                         )}
                                                                     </time>
 
-                                                                    {/* Action buttons: Call Back & Reply */}
+                                                                    {/* Action buttons: Mark Read, Call Back & Reply */}
                                                                     <div className="flex items-center gap-2 pt-1">
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() =>
-                                                                                startCall(
-                                                                                    partnerPhone,
-                                                                                    undefined,
-                                                                                    matchedEvent?.title
-                                                                                )
-                                                                            }
-                                                                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
-                                                                            title={`Call ${partnerPhone} from organization number`}
-                                                                        >
-                                                                            <IconPhone className="h-3 w-3" />
-                                                                            Call Back
-                                                                        </button>
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => {
-                                                                                if (isReplyingInline) {
-                                                                                    setActiveInlineReplyId(null);
-                                                                                } else {
-                                                                                    setActiveInlineReplyId(msg.sid);
-                                                                                    setInlineReplyText("");
+                                                                        {isUnread && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() =>
+                                                                                    void markContactAsRead(
+                                                                                        partnerPhone,
+                                                                                        msgTime
+                                                                                    )
                                                                                 }
-                                                                            }}
-                                                                            className="inline-flex items-center gap-1 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-300 hover:bg-blue-500/20 transition"
-                                                                        >
-                                                                            <IconSend className="h-3 w-3" />
-                                                                            Reply SMS
-                                                                        </button>
+                                                                                className="inline-flex items-center gap-1 rounded-lg border border-blue-500/40 bg-blue-500/15 px-2.5 py-1 text-[11px] font-semibold text-blue-300 hover:bg-blue-500/25 transition cursor-pointer"
+                                                                            >
+                                                                                <IconCheckCircle className="h-3 w-3" />
+                                                                                Mark Read
+                                                                            </button>
+                                                                        )}
+                                                                        {!isViewer && (
+                                                                            <>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() =>
+                                                                                        startCall(
+                                                                                            partnerPhone,
+                                                                                            undefined,
+                                                                                            matchedEvent?.title
+                                                                                        )
+                                                                                    }
+                                                                                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+                                                                                    title={`Call ${partnerPhone} from organization number`}
+                                                                                >
+                                                                                    <IconPhone className="h-3 w-3" />
+                                                                                    Call Back
+                                                                                </button>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => {
+                                                                                        if (isReplyingInline) {
+                                                                                            setActiveInlineReplyId(
+                                                                                                null
+                                                                                            );
+                                                                                        } else {
+                                                                                            setActiveInlineReplyId(
+                                                                                                msg.sid
+                                                                                            );
+                                                                                            setInlineReplyText("");
+                                                                                        }
+                                                                                    }}
+                                                                                    className="inline-flex items-center gap-1 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-300 hover:bg-blue-500/20 transition"
+                                                                                >
+                                                                                    <IconSend className="h-3 w-3" />
+                                                                                    Reply SMS
+                                                                                </button>
+                                                                            </>
+                                                                        )}
                                                                     </div>
                                                                 </div>
                                                             </div>

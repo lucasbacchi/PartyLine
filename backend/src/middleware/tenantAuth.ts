@@ -25,6 +25,13 @@ export function getParam(req: Request, paramName: string): string {
     return value.trim();
 }
 
+export const ROLE_RANK: Record<TenantRole, number> = {
+    viewer: 0,
+    member: 1,
+    admin: 2,
+    owner: 3
+};
+
 export function parseRole(value: unknown): TenantRole {
     const validRoles: TenantRole[] = ["owner", "admin", "member", "viewer"];
     if (typeof value !== "string" || !validRoles.includes(value as TenantRole)) {
@@ -43,9 +50,13 @@ export type TenantMembership = {
 };
 
 export async function fetchTenantMembership(tenantId: string, uid: string): Promise<TenantMembership | null> {
+    const tenantDoc = await db.collection("tenants").doc(tenantId).get();
+    if (!tenantDoc.exists || tenantDoc.data()?.isDeleted === true) return null;
+
     const memberDoc = await db.collection("tenants").doc(tenantId).collection("members").doc(uid).get();
     if (!memberDoc.exists) return null;
     const data = memberDoc.data()!;
+    if (data.isDeleted === true) return null;
     return {
         uid: memberDoc.id,
         role: data.role as TenantRole,
@@ -106,6 +117,41 @@ export async function requireTenantAdmin(req: Request, res: Response, next: Next
         const membership = await fetchTenantMembership(tenantId, uid);
         if (!membership || (membership.role !== "admin" && membership.role !== "owner")) {
             res.status(403).json({ error: "Administrative access to this organization is required." });
+            return;
+        }
+
+        res.locals.tenantMembership = membership;
+        res.locals.tenantRole = membership.role;
+        next();
+    } catch (error) {
+        res.status(400).json({ error: error instanceof Error ? error.message : "Tenant verification failed." });
+    }
+}
+
+export async function requireTenantNonViewer(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+        const tenantId = getTenantIdParam(req);
+        const uid = res.locals.user?.uid;
+
+        if (!uid) {
+            res.status(401).json({ error: "Authentication required." });
+            return;
+        }
+
+        if (res.locals.user?.admin === true) {
+            res.locals.tenantRole = "owner";
+            next();
+            return;
+        }
+
+        const membership = await fetchTenantMembership(tenantId, uid);
+        if (!membership) {
+            res.status(403).json({ error: "Access denied. You are not a member of this organization." });
+            return;
+        }
+
+        if (membership.role === "viewer") {
+            res.status(403).json({ error: "Viewers have read-only access and cannot send messages or place calls." });
             return;
         }
 

@@ -28,6 +28,12 @@ router.post("/join", writeRateLimit, async (req: Request, res: Response) => {
             tenantId = String(inviteData.tenantId ?? "");
             assignedRole = (inviteData.role as TenantRole) ?? "member";
 
+            // Check deleted or inactive
+            if (inviteData.isDeleted || inviteData.status === "deleted") {
+                res.status(400).json({ error: "This invite code is no longer active." });
+                return;
+            }
+
             // Check expiration
             if (inviteData.expiresAt) {
                 const exp =
@@ -62,6 +68,10 @@ router.post("/join", writeRateLimit, async (req: Request, res: Response) => {
         }
 
         const tenantData = tenantDoc.data()!;
+        if (tenantData.isDeleted) {
+            res.status(404).json({ error: "This organization has been deactivated." });
+            return;
+        }
         const now = new Date();
 
         // 3. Fetch user details to seed member record

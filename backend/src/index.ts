@@ -99,17 +99,27 @@ function getOptionalString(value: unknown, fieldName: string): string | undefine
     return value.trim();
 }
 
-function getWebhookUrl(req: Request): string {
-    const baseUrl = process.env.PUBLIC_BASE_URL?.trim();
+function getCandidateWebhookUrls(req: Request): string[] {
+    const urls: string[] = [];
 
-    if (baseUrl && !baseUrl.includes("localhost") && !baseUrl.includes("127.0.0.1")) {
-        const parsedBaseUrl = new URL(baseUrl);
-        return new URL(req.originalUrl, `${parsedBaseUrl.toString().replace(/\/+$/, "")}/`).toString();
+    const rawProto = (req.headers["x-forwarded-proto"] as string)?.split(",")[0]?.trim() || req.protocol || "https";
+    const rawHost = (req.headers["x-forwarded-host"] as string)?.split(",")[0]?.trim() || req.get("host") || "";
+    if (rawHost && !rawHost.includes("localhost") && !rawHost.includes("127.0.0.1")) {
+        urls.push(`${rawProto}://${rawHost}${req.originalUrl}`);
     }
 
-    const proto = (req.headers["x-forwarded-proto"] as string) || req.protocol || "https";
-    const host = (req.headers["x-forwarded-host"] as string) || req.get("host") || "localhost:8080";
-    return `${proto}://${host}${req.originalUrl}`;
+    const baseUrl = process.env.PUBLIC_BASE_URL?.trim();
+    if (baseUrl && !baseUrl.includes("localhost") && !baseUrl.includes("127.0.0.1")) {
+        const parsedBaseUrl = new URL(baseUrl);
+        urls.push(new URL(req.originalUrl, `${parsedBaseUrl.toString().replace(/\/+$/, "")}/`).toString());
+    }
+
+    if (urls.length === 0) {
+        const host = rawHost || "localhost:8080";
+        urls.push(`${rawProto}://${host}${req.originalUrl}`);
+    }
+
+    return [...new Set(urls)];
 }
 
 export function getPublicUrl(path: string): string {
@@ -133,16 +143,14 @@ function requireValidTwilioRequest(req: Request, res: Response): boolean {
     }
 
     try {
-        const webhookUrl = getWebhookUrl(req);
-        const isValid = twilio.validateRequest(
-            getTwilioWebhookAuthToken(),
-            signature,
-            webhookUrl,
-            req.body as Record<string, string>
+        const authToken = getTwilioWebhookAuthToken();
+        const candidateUrls = getCandidateWebhookUrls(req);
+        const isValid = candidateUrls.some((webhookUrl) =>
+            twilio.validateRequest(authToken, signature, webhookUrl, req.body as Record<string, string>)
         );
 
         if (!isValid) {
-            console.warn(`Rejected Twilio webhook signature for ${req.method} ${webhookUrl}`);
+            console.warn(`Rejected Twilio webhook signature for ${req.method} ${candidateUrls.join(" | ")}`);
             if (process.env.SKIP_TWILIO_VALIDATION === "true" || process.env.NODE_ENV !== "production") {
                 return true;
             }
@@ -213,6 +221,12 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
         interface ActiveEventRecord {
             id: string;
             title?: string;
+            primaryUid?: string;
+            primaryName?: string;
+            primaryPhone?: string;
+            backupUid?: string;
+            backupName?: string;
+            backupPhone?: string;
             primaryHostUid?: string;
             primaryHostPhone?: string;
             backupHostUid?: string;
@@ -225,6 +239,7 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
         let matchedTenantId: string | null = null;
         for (const doc of tenantsSnap.docs) {
             const data = doc.data() as TenantRecord;
+            if (data.isDeleted) continue;
             const numbers = getPhoneNumbers(data.phoneNumbers);
             if (numbers.includes(to)) {
                 matchedTenant = data;
@@ -233,10 +248,11 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
             }
         }
 
-        // Fallback: pick first tenant with numbers if exact match not found
-        if (!matchedTenant && tenantsSnap.docs.length > 0) {
-            matchedTenant = tenantsSnap.docs[0].data() as TenantRecord;
-            matchedTenantId = tenantsSnap.docs[0].id;
+        // Fallback: pick first active tenant with numbers if exact match not found
+        const activeTenantDocs = tenantsSnap.docs.filter((d: QueryDocumentSnapshot) => !d.data().isDeleted);
+        if (!matchedTenant && activeTenantDocs.length > 0) {
+            matchedTenant = activeTenantDocs[0].data() as TenantRecord;
+            matchedTenantId = activeTenantDocs[0].id;
         }
 
         // 2. Check for active on-duty event right now
@@ -244,7 +260,9 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
         let activeEvent: ActiveEventRecord | null = null;
         if (matchedTenantId) {
             const eventsSnap = await db.collection("tenants").doc(matchedTenantId).collection("events").get();
-            const activeDoc = eventsSnap.docs.find((d: QueryDocumentSnapshot) => isEventCurrentlyActive(d.data(), now));
+            const activeDoc = eventsSnap.docs.find(
+                (d: QueryDocumentSnapshot) => !d.data().isDeleted && isEventCurrentlyActive(d.data(), now)
+            );
             if (activeDoc) {
                 activeEvent = { id: activeDoc.id, ...activeDoc.data() } as ActiveEventRecord;
             }
@@ -260,15 +278,19 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
 
         const ringTimeout = Math.min(60, Math.max(10, Number(matchedTenant?.settings?.ringTimeoutSeconds ?? 25)));
 
-        const dialStatusUrl = getPublicUrl(
-            `/twilio/webhooks/voice/dial-status?tenantId=${matchedTenantId || ""}&eventId=${activeEvent?.id || ""}&attempt=primary&caller=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
-        );
+        let currentAttempt: "primary" | "backup" = "primary";
+        const dialStatusUrl = (attemptRole: "primary" | "backup") =>
+            getPublicUrl(
+                `/twilio/webhooks/voice/dial-status?tenantId=${matchedTenantId || ""}&eventId=${activeEvent?.id || ""}&attempt=${attemptRole}&caller=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+            );
 
+        // Use the PartyLine Twilio number (to) as callerId when dialing external phones,
+        // because Twilio requires callerId on outbound PSTN <Dial> legs to be a verified/owned number.
         const dial = response.dial({
             timeout: ringTimeout,
-            callerId: from || to,
+            callerId: to || from,
             answerOnBridge: true,
-            action: dialStatusUrl,
+            action: dialStatusUrl("primary"),
             method: "POST"
         });
 
@@ -277,11 +299,23 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
         // 3. Evaluate on-duty host preferences and presence
         const orgEnableWebCalls = matchedTenant?.settings?.enableWebCalls !== false;
 
-        if (matchedTenantId && activeEvent?.primaryHostUid) {
-            const hostUserDoc = await db.collection("users").doc(activeEvent.primaryHostUid).get();
-            const hostData = hostUserDoc.exists ? hostUserDoc.data() : null;
+        const resolveHostTargets = async (
+            hostUid: string | undefined,
+            eventPhone: string | undefined,
+            roleLabel: "primary" | "backup"
+        ): Promise<boolean> => {
+            if (!matchedTenantId || (!hostUid && !eventPhone)) return false;
+
+            const hostUserDoc = hostUid ? await db.collection("users").doc(hostUid).get() : null;
+            const hostData = hostUserDoc?.exists ? hostUserDoc.data() : null;
 
             const hostDnd = hostData?.doNotDisturb === true;
+            if (hostDnd) {
+                console.log(`${roleLabel} host ${hostUid} is on Do Not Disturb.`);
+                return false;
+            }
+
+            let added = false;
             const hostEnableWebCalls = hostData?.enableWebCalls !== false;
             const hostWebStatus = typeof hostData?.webStatus === "string" ? hostData.webStatus : "offline";
             const hostLastActive = hostData?.webLastActiveAt?.toDate
@@ -290,39 +324,60 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
                   ? new Date(hostData.webLastActiveAt as string | number)
                   : null;
 
-            // Host is actively using the web app if:
-            // 1. Org and host both permit web calls
-            // 2. Web status is "active" (not idle or offline)
-            // 3. Heartbeat was received within the last 2 minutes (120 seconds)
             const isHostActiveOnWeb =
+                Boolean(hostUid) &&
                 orgEnableWebCalls &&
                 hostEnableWebCalls &&
                 hostWebStatus === "active" &&
                 hostLastActive !== null &&
                 now.getTime() - hostLastActive.getTime() < 120_000;
 
-            if (!hostDnd) {
-                // If user has the app open and is actively using it, ring WebRTC device in browser
-                if (isHostActiveOnWeb) {
-                    dial.client(`member_${matchedTenantId}_${activeEvent.primaryHostUid}`);
-                    hasTargets = true;
-                }
+            if (isHostActiveOnWeb && hostUid) {
+                dial.client(`member_${matchedTenantId}_${hostUid}`);
+                added = true;
+            }
 
-                // DTMF Call Screening: when ringing volunteer's mobile, whisper screening prompt requiring keypress '1'
-                if (activeEvent.primaryHostPhone) {
-                    try {
-                        const cleanPhone = validateTwilioPhoneNumber(activeEvent.primaryHostPhone, "primaryHostPhone");
-                        const screenUrl = getPublicUrl(
-                            `/twilio/webhooks/voice/screen?tenantId=${matchedTenantId || ""}&hostUid=${activeEvent.primaryHostUid || ""}&caller=${encodeURIComponent(from)}&eventTitle=${encodeURIComponent(activeEvent.title || "PartyLine Rental")}&role=primary`
-                        );
-                        dial.number({ url: screenUrl, method: "POST" }, cleanPhone);
-                        hasTargets = true;
-                    } catch {}
+            let rawPhone = eventPhone || (hostData?.phoneNumber as string | undefined);
+            if (!rawPhone && hostUid) {
+                const memberDoc = await db
+                    .collection("tenants")
+                    .doc(matchedTenantId)
+                    .collection("members")
+                    .doc(hostUid)
+                    .get();
+                rawPhone = memberDoc.data()?.phoneNumber as string | undefined;
+            }
+
+            const cleanPhone = normalizeE164Phone(rawPhone);
+            if (cleanPhone) {
+                const screenUrl = getPublicUrl(
+                    `/twilio/webhooks/voice/screen?tenantId=${matchedTenantId || ""}&hostUid=${hostUid || ""}&caller=${encodeURIComponent(from)}&eventTitle=${encodeURIComponent(activeEvent?.title || "PartyLine Rental")}&role=${roleLabel}`
+                );
+                dial.number({ url: screenUrl, method: "POST" }, cleanPhone);
+                added = true;
+            }
+
+            return added;
+        };
+
+        if (matchedTenantId && activeEvent) {
+            const primaryUid = activeEvent.primaryUid || activeEvent.primaryHostUid;
+            const primaryPhone = activeEvent.primaryPhone || activeEvent.primaryHostPhone;
+            hasTargets = await resolveHostTargets(primaryUid, primaryPhone, "primary");
+
+            // If primary host is unavailable (DND or no valid phone/web target), try backup host immediately
+            if (!hasTargets) {
+                const backupUid = activeEvent.backupUid || activeEvent.backupHostUid;
+                const backupPhone = activeEvent.backupPhone || activeEvent.backupHostPhone;
+                const backupAdded = await resolveHostTargets(backupUid, backupPhone, "backup");
+                if (backupAdded) {
+                    hasTargets = true;
+                    currentAttempt = "backup";
+                    dial.setAction(dialStatusUrl("backup"));
                 }
-            } else {
-                console.log(`Primary host ${activeEvent.primaryHostUid} is on Do Not Disturb.`);
             }
         }
+        void currentAttempt;
 
         // If no active event, ring active tenant members who are active on web
         if (!activeEvent && matchedTenantId) {
@@ -335,6 +390,7 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
 
             if (orgEnableWebCalls) {
                 for (const mDoc of membersSnap.docs) {
+                    if (mDoc.data().isDeleted) continue;
                     const memberUserDoc = await db.collection("users").doc(mDoc.id).get();
                     const mData = memberUserDoc.exists ? memberUserDoc.data() : null;
                     const mEnableWebCalls = mData?.enableWebCalls !== false;
@@ -497,9 +553,31 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
         try {
             const eventDoc = await db.collection("tenants").doc(tenantId).collection("events").doc(eventId).get();
             const eventData = eventDoc.exists ? eventDoc.data() : null;
+            const backupUid = (eventData?.backupUid || eventData?.backupHostUid) as string | undefined;
+            let rawBackupPhone = (eventData?.backupPhone || eventData?.backupHostPhone) as string | undefined;
 
-            if (eventData?.backupHostPhone) {
-                const cleanBackup = validateTwilioPhoneNumber(eventData.backupHostPhone, "backupHostPhone");
+            let backupDnd = false;
+            if (backupUid) {
+                const backupUserDoc = await db.collection("users").doc(backupUid).get();
+                if (backupUserDoc.exists) {
+                    backupDnd = backupUserDoc.data()?.doNotDisturb === true;
+                    if (!rawBackupPhone) {
+                        rawBackupPhone = backupUserDoc.data()?.phoneNumber as string | undefined;
+                    }
+                }
+                if (!rawBackupPhone) {
+                    const backupMemberDoc = await db
+                        .collection("tenants")
+                        .doc(tenantId)
+                        .collection("members")
+                        .doc(backupUid)
+                        .get();
+                    rawBackupPhone = backupMemberDoc.data()?.phoneNumber as string | undefined;
+                }
+            }
+
+            const cleanBackup = !backupDnd ? normalizeE164Phone(rawBackupPhone) : null;
+            if (cleanBackup && eventData) {
                 response.say(
                     "The primary host is unavailable. Please hold while we connect you to our backup host on duty."
                 );
@@ -516,7 +594,7 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
                 });
 
                 const backupScreenUrl = getPublicUrl(
-                    `/twilio/webhooks/voice/screen?tenantId=${tenantId}&hostUid=${eventData.backupHostUid || ""}&caller=${encodeURIComponent(caller)}&eventTitle=${encodeURIComponent(eventData.title || "PartyLine Rental")}&role=backup`
+                    `/twilio/webhooks/voice/screen?tenantId=${tenantId}&hostUid=${backupUid || ""}&caller=${encodeURIComponent(caller)}&eventTitle=${encodeURIComponent(eventData.title || "PartyLine Rental")}&role=backup`
                 );
                 dial.number({ url: backupScreenUrl, method: "POST" }, cleanBackup);
 
@@ -643,12 +721,15 @@ async function notifyHostOfVoicemail(tenantId: string, eventId: string, caller: 
         const eventDoc = await db.collection("tenants").doc(tenantId).collection("events").doc(eventId).get();
         if (eventDoc.exists) {
             const data = eventDoc.data();
-            const hostUid = data?.primaryHostUid;
+            const hostUid = (data?.primaryUid || data?.primaryHostUid) as string | undefined;
+            const eventPhone = (data?.primaryPhone || data?.primaryHostPhone) as string | undefined;
             if (hostUid) {
                 const hostDoc = await db.collection("users").doc(hostUid).get();
-                if (hostDoc.exists && hostDoc.data()?.notifySmsOnMissedCalls !== false) {
-                    targetPhone = data?.primaryHostPhone || hostDoc.data()?.phoneNumber || "";
+                if (!hostDoc.exists || hostDoc.data()?.notifySmsOnMissedCalls !== false) {
+                    targetPhone = normalizeE164Phone(eventPhone || hostDoc.data()?.phoneNumber) || "";
                 }
+            } else {
+                targetPhone = normalizeE164Phone(eventPhone) || "";
             }
         }
     }
@@ -731,8 +812,9 @@ app.post("/twilio/webhooks/voice/outbound", async (req: Request, res: Response) 
         }
 
         if (!callerId) {
-            const tenantsSnapshot = await db.collection("tenants").limit(5).get();
+            const tenantsSnapshot = await db.collection("tenants").limit(10).get();
             for (const doc of tenantsSnapshot.docs) {
+                if (doc.data()?.isDeleted) continue;
                 const numbers = getPhoneNumbers(doc.data()?.phoneNumbers);
                 if (numbers.length > 0) {
                     callerId = numbers[0];
@@ -788,20 +870,192 @@ app.post("/twilio/webhooks/voice/outbound", async (req: Request, res: Response) 
     }
 });
 
+function normalizeE164Phone(phone: unknown): string | null {
+    if (typeof phone !== "string") return null;
+    const trimmed = phone.trim();
+    if (!trimmed) return null;
+    if (/^\+[1-9]\d{7,14}$/.test(trimmed)) return trimmed;
+    const digits = trimmed.replace(/\D/g, "");
+    if (digits.length === 10) return `+1${digits}`;
+    if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+    return null;
+}
+
+const DEFAULT_OFF_DUTY_SMS_REPLY =
+    "Thank you for reaching out to PartyLine! No host is currently on duty, but your message has been received and someone will reply shortly.";
+
 app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
     if (!requireValidTwilioRequest(req, res)) {
         return;
     }
 
     const response = new twilio.twiml.MessagingResponse();
+    const from = (req.body.From || "").trim();
+    const to = (req.body.To || "").trim();
+    const body = typeof req.body.Body === "string" ? req.body.Body.trim().slice(0, 1600) : "";
+
+    let matchedTenantId: string | null = null;
+    let matchedTenant: {
+        name?: string;
+        phoneNumbers?: unknown;
+        settings?: {
+            smsAutoReplyEnabled?: boolean;
+            smsAutoReplyMessage?: string;
+            fallbackPhone?: string;
+        };
+        [key: string]: unknown;
+    } | null = null;
+    let activeEvent: { id: string; [key: string]: unknown } | null = null;
+    let proxiedTo: string | null = null;
+    let proxyStatus: "proxied" | "off_duty_autoreply" | "proxy_failed" | "no_tenant" = "no_tenant";
+
+    try {
+        // 1. Find matching tenant by destination phone number
+        const tenantsSnap = await db.collection("tenants").get();
+        for (const docSnap of tenantsSnap.docs) {
+            const data = docSnap.data();
+            if (data.isDeleted) continue;
+            const numbers = getPhoneNumbers(data.phoneNumbers);
+            if (numbers.includes(to)) {
+                matchedTenant = data;
+                matchedTenantId = docSnap.id;
+                break;
+            }
+        }
+
+        const activeTenantDocs = tenantsSnap.docs.filter((d: QueryDocumentSnapshot) => !d.data().isDeleted);
+        if (!matchedTenant && activeTenantDocs.length > 0) {
+            matchedTenant = activeTenantDocs[0].data();
+            matchedTenantId = activeTenantDocs[0].id;
+        }
+
+        // 2. Check for an active on-duty event right now
+        const now = new Date();
+        if (matchedTenantId) {
+            const eventsSnap = await db.collection("tenants").doc(matchedTenantId).collection("events").get();
+            const activeDoc = eventsSnap.docs.find(
+                (d: QueryDocumentSnapshot) => !d.data().isDeleted && isEventCurrentlyActive(d.data(), now)
+            );
+            if (activeDoc) {
+                activeEvent = { id: activeDoc.id, ...activeDoc.data() };
+            }
+        }
+
+        if (activeEvent && matchedTenantId) {
+            // 3. Resolve on-duty host phone (primary first, then backup if primary is DND or missing phone)
+            const candidateHosts = [
+                {
+                    uid: (activeEvent.primaryUid || activeEvent.primaryHostUid) as string | undefined,
+                    phone: (activeEvent.primaryPhone || activeEvent.primaryHostPhone) as string | undefined,
+                    name: (activeEvent.primaryName || activeEvent.primaryHostName) as string | undefined
+                },
+                {
+                    uid: (activeEvent.backupUid || activeEvent.backupHostUid) as string | undefined,
+                    phone: (activeEvent.backupPhone || activeEvent.backupHostPhone) as string | undefined,
+                    name: (activeEvent.backupName || activeEvent.backupHostName) as string | undefined
+                }
+            ];
+
+            let targetHostPhone: string | null = null;
+            for (const host of candidateHosts) {
+                if (!host.uid && !host.phone) continue;
+
+                let isDnd = false;
+                let profilePhone: unknown = null;
+                if (host.uid) {
+                    const userDoc = await db.collection("users").doc(host.uid).get();
+                    if (userDoc.exists) {
+                        isDnd = userDoc.data()?.doNotDisturb === true;
+                        profilePhone = userDoc.data()?.phoneNumber;
+                    }
+                    if (!host.phone && !profilePhone) {
+                        const memberDoc = await db
+                            .collection("tenants")
+                            .doc(matchedTenantId)
+                            .collection("members")
+                            .doc(host.uid)
+                            .get();
+                        profilePhone = memberDoc.data()?.phoneNumber;
+                    }
+                }
+
+                if (isDnd) continue;
+                const normalized = normalizeE164Phone(host.phone) ?? normalizeE164Phone(profilePhone);
+                if (normalized) {
+                    targetHostPhone = normalized;
+                    break;
+                }
+            }
+
+            const normalizedFrom = normalizeE164Phone(from);
+            if (!targetHostPhone || !to) {
+                proxyStatus = "proxy_failed";
+                response.message(
+                    "We're sorry, your message could not be forwarded to the on-duty host right now. Please try calling instead."
+                );
+            } else if (targetHostPhone === normalizedFrom) {
+                // Sender is the on-duty host texting the org line; no need to loop back to them
+                proxyStatus = "proxied";
+                proxiedTo = targetHostPhone;
+            } else {
+                const eventLabel =
+                    typeof activeEvent.title === "string" && activeEvent.title.trim()
+                        ? activeEvent.title.trim()
+                        : "On Duty";
+                const senderLabel =
+                    typeof activeEvent.renterName === "string" &&
+                    activeEvent.renterName.trim() &&
+                    normalizeE164Phone(activeEvent.renterPhone) === normalizedFrom
+                        ? `${activeEvent.renterName.trim()} (${from})`
+                        : from || "Unknown";
+
+                const forwardedBody = `[PartyLine - ${eventLabel}] From ${senderLabel}: ${body}`.slice(0, 1600);
+
+                try {
+                    await getTwilioClient().messages.create({
+                        from: to,
+                        to: targetHostPhone,
+                        body: forwardedBody
+                    });
+                    proxiedTo = targetHostPhone;
+                    proxyStatus = "proxied";
+                } catch (proxyError) {
+                    console.error("Failed to proxy inbound SMS to on-duty host:", proxyError);
+                    proxyStatus = "proxy_failed";
+                    response.message(
+                        "We're sorry, your message could not be forwarded to the on-duty host at this time. Please try calling or check back shortly."
+                    );
+                }
+            }
+        } else if (matchedTenant) {
+            // 4. No host is currently on duty -> auto-reply with the default message
+            proxyStatus = "off_duty_autoreply";
+            if (matchedTenant.settings?.smsAutoReplyEnabled !== false) {
+                const autoReply =
+                    typeof matchedTenant.settings?.smsAutoReplyMessage === "string" &&
+                    matchedTenant.settings.smsAutoReplyMessage.trim()
+                        ? matchedTenant.settings.smsAutoReplyMessage.trim()
+                        : DEFAULT_OFF_DUTY_SMS_REPLY;
+                response.message(autoReply);
+            }
+        }
+    } catch (error) {
+        console.error("Error processing inbound Twilio SMS:", error);
+        proxyStatus = "proxy_failed";
+        response.message("We're sorry, we encountered an error processing your message. Please try calling instead.");
+    }
 
     try {
         await db.collection("twilio_events").add({
             type: "sms",
             sid: req.body.MessageSid ?? null,
-            from: req.body.From ?? null,
-            to: req.body.To ?? null,
-            body: typeof req.body.Body === "string" ? req.body.Body.slice(0, 1600) : null,
+            from: from || null,
+            to: to || null,
+            body: body || null,
+            tenantId: matchedTenantId,
+            eventId: activeEvent?.id ?? null,
+            proxiedTo,
+            proxyStatus,
             receivedAt: new Date()
         });
     } catch (error) {

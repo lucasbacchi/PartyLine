@@ -1,13 +1,14 @@
 import { Router, type Request, type Response } from "express";
 import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import type { UserRecord } from "firebase-admin/auth";
-import { auth, db } from "../firebase.js";
+import { auth, db, type TenantRole } from "../firebase.js";
 import {
     getTenantIdParam,
     getUidParam,
     parseRole,
     requireTenantAdmin,
-    requireTenantMember
+    requireTenantMember,
+    ROLE_RANK
 } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 
@@ -19,10 +20,12 @@ router.get("/", requireTenantMember, async (req: Request, res: Response) => {
         const tenantId = getTenantIdParam(req);
         const snapshot = await db.collection("tenants").doc(tenantId).collection("members").get();
 
-        const members = snapshot.docs.map((doc: QueryDocumentSnapshot) => ({
-            uid: doc.id,
-            ...doc.data()
-        }));
+        const members = snapshot.docs
+            .filter((doc: QueryDocumentSnapshot) => !doc.data().isDeleted)
+            .map((doc: QueryDocumentSnapshot) => ({
+                uid: doc.id,
+                ...doc.data()
+            }));
 
         res.json({ members });
     } catch (error) {
@@ -36,7 +39,12 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         const tenantId = getTenantIdParam(req);
         const { email, displayName, phoneNumber, role, password, uid: providedUid } = req.body ?? {};
 
+        const actorRole = (res.locals.tenantRole as TenantRole) ?? "member";
         const cleanRole = parseRole(role ?? "member");
+        if (ROLE_RANK[cleanRole] > ROLE_RANK[actorRole]) {
+            res.status(403).json({ error: "You cannot assign a role higher than your own." });
+            return;
+        }
         const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : undefined;
         const cleanName = typeof displayName === "string" ? displayName.trim().slice(0, 100) : undefined;
         const cleanPhone = typeof phoneNumber === "string" ? phoneNumber.trim() : undefined;
@@ -165,12 +173,39 @@ router.patch("/:uid", requireTenantAdmin, writeRateLimit, async (req: Request, r
             return;
         }
 
+        const actorRole = (res.locals.tenantRole as TenantRole) ?? "member";
+        const targetCurrentRole = (existingDoc.data()?.role as TenantRole) ?? "member";
+
+        if (ROLE_RANK[targetCurrentRole] > ROLE_RANK[actorRole]) {
+            res.status(403).json({ error: "You cannot modify a team member with a higher role than your own." });
+            return;
+        }
+
         const updates: Record<string, unknown> = {
             updatedAt: new Date()
         };
 
         if (role !== undefined) {
-            updates.role = parseRole(role);
+            const parsedNewRole = parseRole(role);
+            if (ROLE_RANK[parsedNewRole] > ROLE_RANK[actorRole]) {
+                res.status(403).json({ error: "You cannot assign a role higher than your own." });
+                return;
+            }
+            if (targetCurrentRole === "owner" && parsedNewRole !== "owner") {
+                const ownersSnap = await db
+                    .collection("tenants")
+                    .doc(tenantId)
+                    .collection("members")
+                    .where("role", "==", "owner")
+                    .get();
+                if (ownersSnap.size <= 1) {
+                    res.status(400).json({
+                        error: "Cannot demote the only owner of this organization. Promote another member first."
+                    });
+                    return;
+                }
+            }
+            updates.role = parsedNewRole;
         }
 
         if (active !== undefined) {
@@ -221,7 +256,7 @@ router.delete("/:uid", writeRateLimit, async (req: Request, res: Response) => {
 
         const targetData = memberDoc.data()!;
 
-        // Check if requester is removing self (leaving) OR is an admin/owner
+        // Check if requester is removing self (leaving) OR is an admin/owner with >= target's role
         if (requesterUid !== targetUid && !isSystemAdmin) {
             const requesterDoc = await db
                 .collection("tenants")
@@ -229,9 +264,14 @@ router.delete("/:uid", writeRateLimit, async (req: Request, res: Response) => {
                 .collection("members")
                 .doc(requesterUid)
                 .get();
-            const requesterRole = requesterDoc.data()?.role;
-            if (requesterRole !== "admin" && requesterRole !== "owner") {
+            const requesterRole = requesterDoc.data()?.role as TenantRole | undefined;
+            if (!requesterRole || (requesterRole !== "admin" && requesterRole !== "owner")) {
                 res.status(403).json({ error: "Permission denied. Admin access required." });
+                return;
+            }
+            const targetRole = (targetData.role as TenantRole) ?? "member";
+            if (ROLE_RANK[targetRole] > ROLE_RANK[requesterRole]) {
+                res.status(403).json({ error: "You cannot remove a team member with a higher role than your own." });
                 return;
             }
         }

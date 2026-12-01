@@ -52,6 +52,7 @@ function formatDayLabel(dateString: string | null): string {
 export default function CallHistoryPage() {
     const { currentTenant, isLoadingTenants, user, members } = useApp();
     const { startCall } = useWebRTCCall();
+    const isViewer = currentTenant?.userRole === "viewer";
     const [calls, setCalls] = useState<TwilioCallHistoryItem[]>([]);
     const [events, setEvents] = useState<Event[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -85,34 +86,36 @@ export default function CallHistoryPage() {
         const unsubscribe = onSnapshot(
             eventsRef,
             (snapshot) => {
-                const loaded = snapshot.docs.map((docSnap) => {
-                    const data = docSnap.data();
-                    const startDate = data.start?.toDate ? data.start.toDate() : new Date(data.start);
-                    const endDate = data.end?.toDate ? data.end.toDate() : new Date(data.end);
-                    const recEnd = data.recurrenceEndDate?.toDate
-                        ? data.recurrenceEndDate.toDate()
-                        : data.recurrenceEndDate
-                          ? new Date(data.recurrenceEndDate)
-                          : null;
+                const loaded = snapshot.docs
+                    .filter((docSnap) => !docSnap.data().isDeleted)
+                    .map((docSnap) => {
+                        const data = docSnap.data();
+                        const startDate = data.start?.toDate ? data.start.toDate() : new Date(data.start);
+                        const endDate = data.end?.toDate ? data.end.toDate() : new Date(data.end);
+                        const recEnd = data.recurrenceEndDate?.toDate
+                            ? data.recurrenceEndDate.toDate()
+                            : data.recurrenceEndDate
+                              ? new Date(data.recurrenceEndDate)
+                              : null;
 
-                    return {
-                        id: docSnap.id,
-                        title: data.title || "Rental Event",
-                        renterName: data.renterName || "",
-                        renterPhone: data.renterPhone || "",
-                        start: startDate,
-                        end: endDate,
-                        primaryUid: data.primaryUid,
-                        primaryName: data.primaryName || "",
-                        primaryPhone: data.primaryPhone || "",
-                        backupUid: data.backupUid,
-                        backupName: data.backupName || "",
-                        backupPhone: data.backupPhone || "",
-                        recurrence: data.recurrence,
-                        daysOfWeek: data.daysOfWeek,
-                        recurrenceEndDate: recEnd
-                    } as Event;
-                });
+                        return {
+                            id: docSnap.id,
+                            title: data.title || "Rental Event",
+                            renterName: data.renterName || "",
+                            renterPhone: data.renterPhone || "",
+                            start: startDate,
+                            end: endDate,
+                            primaryUid: data.primaryUid,
+                            primaryName: data.primaryName || "",
+                            primaryPhone: data.primaryPhone || "",
+                            backupUid: data.backupUid,
+                            backupName: data.backupName || "",
+                            backupPhone: data.backupPhone || "",
+                            recurrence: data.recurrence,
+                            daysOfWeek: data.daysOfWeek,
+                            recurrenceEndDate: recEnd
+                        } as Event;
+                    });
                 setEvents(loaded);
             },
             (err) => console.warn("Failed to listen to events in call history:", err)
@@ -460,20 +463,22 @@ export default function CallHistoryPage() {
                                         </div>
 
                                         {/* Call Back Button */}
-                                        <button
-                                            type="button"
-                                            onClick={() =>
-                                                startCall(
-                                                    activeCallerThread.callerNumber,
-                                                    activeCallerThread.contactName
-                                                )
-                                            }
-                                            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition shadow-lg shadow-emerald-600/20"
-                                            title={`Call back ${activeCallerThread.callerNumber} from organization number`}
-                                        >
-                                            <IconPhone className="h-4 w-4" />
-                                            Call Back Now
-                                        </button>
+                                        {!isViewer && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    startCall(
+                                                        activeCallerThread.callerNumber,
+                                                        activeCallerThread.contactName
+                                                    )
+                                                }
+                                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition shadow-lg shadow-emerald-600/20"
+                                                title={`Call back ${activeCallerThread.callerNumber} from organization number`}
+                                            >
+                                                <IconPhone className="h-4 w-4" />
+                                                Call Back Now
+                                            </button>
+                                        )}
                                     </div>
 
                                     {/* Call Logs Stream */}
@@ -713,38 +718,40 @@ export default function CallHistoryPage() {
                                                                     </time>
 
                                                                     {/* Action buttons: Call Back & Send SMS */}
-                                                                    <div className="flex items-center gap-2 pt-1">
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() =>
-                                                                                startCall(
-                                                                                    partnerPhone,
-                                                                                    undefined,
-                                                                                    matchedEvent?.title
-                                                                                )
-                                                                            }
-                                                                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
-                                                                            title={`Call back ${partnerPhone} from organization number`}
-                                                                        >
-                                                                            <IconPhone className="h-3 w-3" />
-                                                                            Call Back
-                                                                        </button>
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => {
-                                                                                if (isReplyingInline) {
-                                                                                    setActiveInlineSmsId(null);
-                                                                                } else {
-                                                                                    setActiveInlineSmsId(call.sid);
-                                                                                    setSmsText("");
+                                                                    {!isViewer && (
+                                                                        <div className="flex items-center gap-2 pt-1">
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() =>
+                                                                                    startCall(
+                                                                                        partnerPhone,
+                                                                                        undefined,
+                                                                                        matchedEvent?.title
+                                                                                    )
                                                                                 }
-                                                                            }}
-                                                                            className="inline-flex items-center gap-1 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-300 hover:bg-blue-500/20 transition"
-                                                                        >
-                                                                            <IconSend className="h-3 w-3" />
-                                                                            Send SMS
-                                                                        </button>
-                                                                    </div>
+                                                                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+                                                                                title={`Call back ${partnerPhone} from organization number`}
+                                                                            >
+                                                                                <IconPhone className="h-3 w-3" />
+                                                                                Call Back
+                                                                            </button>
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => {
+                                                                                    if (isReplyingInline) {
+                                                                                        setActiveInlineSmsId(null);
+                                                                                    } else {
+                                                                                        setActiveInlineSmsId(call.sid);
+                                                                                        setSmsText("");
+                                                                                    }
+                                                                                }}
+                                                                                className="inline-flex items-center gap-1 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-300 hover:bg-blue-500/20 transition"
+                                                                            >
+                                                                                <IconSend className="h-3 w-3" />
+                                                                                Send SMS
+                                                                            </button>
+                                                                        </div>
+                                                                    )}
                                                                 </div>
                                                             </div>
 

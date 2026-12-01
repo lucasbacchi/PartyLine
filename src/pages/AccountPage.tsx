@@ -10,7 +10,8 @@ import {
     IconShield,
     IconUser,
     IconPhone,
-    IconBell
+    IconBell,
+    IconTrash
 } from "../components/Icons";
 
 export function meta() {
@@ -36,6 +37,9 @@ export default function AccountPage() {
         currentTenant,
         switchTenant,
         leaveOrganization,
+        softDeleteTenant,
+        restoreTenant,
+        getDeletedTenants,
         joinOrganizationByCode,
         createOrganization,
         userInvites,
@@ -74,6 +78,29 @@ export default function AccountPage() {
     // Leave org confirmation state
     const [orgToLeave, setOrgToLeave] = useState<{ id: string; name: string } | null>(null);
 
+    // Delete / Archived orgs state
+    const [orgToDelete, setOrgToDelete] = useState<{ id: string; name: string } | null>(null);
+    const [deleteConfirmName, setDeleteConfirmName] = useState("");
+    const [isDeletingOrg, setIsDeletingOrg] = useState(false);
+    const [deletedTenants, setDeletedTenants] = useState<
+        Array<{ id: string; name: string; role: TenantRole; deletedAt?: string }>
+    >([]);
+    const [isRestoringId, setIsRestoringId] = useState<string | null>(null);
+    const [showArchived, setShowArchived] = useState(false);
+
+    const loadDeleted = async () => {
+        try {
+            const list = await getDeletedTenants();
+            setDeletedTenants(list);
+        } catch {
+            // ignore
+        }
+    };
+
+    useEffect(() => {
+        loadDeleted();
+    }, [tenants]);
+
     // Toast
     const [toastMessage, setToastMessage] = useState<string | null>(null);
     const showToast = (msg: string) => {
@@ -81,7 +108,7 @@ export default function AccountPage() {
         setTimeout(() => setToastMessage(null), 3000);
     };
 
-    const handleSaveProfile = async (e: React.FormEvent) => {
+    const handleSaveProfile = async (e: React.SubmitEvent<HTMLFormElement>) => {
         e.preventDefault();
         setIsSavingProfile(true);
         try {
@@ -101,7 +128,7 @@ export default function AccountPage() {
         }
     };
 
-    const handleJoinOrg = async (e: React.FormEvent) => {
+    const handleJoinOrg = async (e: React.SubmitEvent<HTMLFormElement>) => {
         e.preventDefault();
         setJoinError("");
         if (!joinCode.trim()) {
@@ -125,7 +152,7 @@ export default function AccountPage() {
         }
     };
 
-    const handleCreateNewOrg = async (e: React.FormEvent) => {
+    const handleCreateNewOrg = async (e: React.SubmitEvent<HTMLFormElement>) => {
         e.preventDefault();
         if (!newOrgName.trim()) return;
 
@@ -148,6 +175,40 @@ export default function AccountPage() {
         await leaveOrganization(orgToLeave.id);
         setOrgToLeave(null);
         showToast(`You have left ${orgToLeave.name}.`);
+    };
+
+    const handleRestoreOrg = async (id: string, orgName: string) => {
+        setIsRestoringId(id);
+        try {
+            await restoreTenant(id);
+            showToast(`Organization "${orgName}" restored successfully!`);
+            await loadDeleted();
+        } catch (err) {
+            showToast(err instanceof Error ? err.message : "Failed to restore organization.");
+        } finally {
+            setIsRestoringId(null);
+        }
+    };
+
+    const handleSoftDeleteOrg = async () => {
+        if (!orgToDelete) return;
+        if (deleteConfirmName.trim() !== orgToDelete.name) {
+            showToast("Organization name does not match.");
+            return;
+        }
+
+        setIsDeletingOrg(true);
+        try {
+            await softDeleteTenant(orgToDelete.id);
+            showToast(`Organization "${orgToDelete.name}" soft deleted.`);
+            setOrgToDelete(null);
+            setDeleteConfirmName("");
+            await loadDeleted();
+        } catch (err) {
+            showToast(err instanceof Error ? err.message : "Failed to delete organization.");
+        } finally {
+            setIsDeletingOrg(false);
+        }
     };
 
     const initials = (name || "User")
@@ -442,23 +503,100 @@ export default function AccountPage() {
                                                             Switch To Org
                                                         </button>
                                                     )}
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setOrgToLeave({ id: t.id, name: t.name })}
-                                                        disabled={tenants.length <= 1}
-                                                        className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-red-400 hover:bg-red-500/10 transition disabled:opacity-30 disabled:pointer-events-none"
-                                                        title={
-                                                            tenants.length <= 1
-                                                                ? "You must belong to at least one organization."
-                                                                : "Leave this organization"
-                                                        }
-                                                    >
-                                                        Leave
-                                                    </button>
+                                                    {t.role === "owner" ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setOrgToDelete({ id: t.id, name: t.name });
+                                                                setDeleteConfirmName("");
+                                                            }}
+                                                            className="rounded-lg border border-red-500/30 px-2.5 py-1.5 text-xs text-red-400 hover:bg-red-500/10 transition"
+                                                            title="Delete this organization (soft delete)"
+                                                        >
+                                                            Delete
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setOrgToLeave({ id: t.id, name: t.name })}
+                                                            disabled={tenants.length <= 1}
+                                                            className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-red-400 hover:bg-red-500/10 transition disabled:opacity-30 disabled:pointer-events-none"
+                                                            title={
+                                                                tenants.length <= 1
+                                                                    ? "You must belong to at least one organization."
+                                                                    : "Leave this organization"
+                                                            }
+                                                        >
+                                                            Leave
+                                                        </button>
+                                                    )}
                                                 </div>
                                             </div>
                                         );
                                     })
+                                )}
+                            </div>
+
+                            {/* Archived / Soft-Deleted Organizations Section */}
+                            <div className="mt-6 pt-4 border-t border-slate-800">
+                                <div className="flex items-center justify-between">
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowArchived((prev) => !prev)}
+                                        className="text-xs font-semibold text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition"
+                                    >
+                                        <span>{showArchived ? "▼" : "▶"}</span>
+                                        <span>Archived Organizations ({deletedTenants.length})</span>
+                                    </button>
+                                    {deletedTenants.length > 0 && (
+                                        <span className="text-[11px] text-slate-500">
+                                            Soft-deleted records can be recovered
+                                        </span>
+                                    )}
+                                </div>
+
+                                {showArchived && (
+                                    <div className="mt-3 space-y-3">
+                                        {deletedTenants.length === 0 ? (
+                                            <p className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-xs text-slate-500">
+                                                No archived organizations found.
+                                            </p>
+                                        ) : (
+                                            deletedTenants.map((dt) => (
+                                                <div
+                                                    key={dt.id}
+                                                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border border-red-900/30 bg-red-950/10 p-3.5"
+                                                >
+                                                    <div>
+                                                        <div className="flex items-center gap-2">
+                                                            <p className="font-semibold text-slate-300 line-through opacity-75">
+                                                                {dt.name}
+                                                            </p>
+                                                            <span className="rounded bg-red-500/20 px-1.5 py-0.2 text-[10px] font-bold uppercase text-red-400">
+                                                                Archived
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-[11px] text-slate-500 mt-0.5">
+                                                            ID: {dt.id}
+                                                            {dt.deletedAt
+                                                                ? ` • Deleted ${new Date(dt.deletedAt).toLocaleDateString()}`
+                                                                : ""}
+                                                        </p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        disabled={isRestoringId === dt.id}
+                                                        onClick={() => handleRestoreOrg(dt.id, dt.name)}
+                                                        className="rounded-lg bg-emerald-600/20 border border-emerald-500/40 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600 hover:text-white transition disabled:opacity-50"
+                                                    >
+                                                        {isRestoringId === dt.id
+                                                            ? "Restoring..."
+                                                            : "Restore Org & Records"}
+                                                    </button>
+                                                </div>
+                                            ))
+                                        )}
+                                    </div>
                                 )}
                             </div>
                         </div>
@@ -605,6 +743,78 @@ export default function AccountPage() {
                                 className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500 transition shadow"
                             >
                                 Leave Org
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Modal: Confirm Delete Organization */}
+            {orgToDelete && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+                    <div className="w-full max-w-md rounded-2xl border border-red-500/30 bg-slate-900 p-6 shadow-2xl space-y-4">
+                        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                            <h3 className="text-lg font-bold text-red-400 flex items-center gap-2">
+                                <IconTrash className="h-5 w-5" />
+                                Delete Organization
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setOrgToDelete(null)}
+                                className="text-slate-400 hover:text-white"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <p className="text-sm text-slate-300">
+                            Are you sure you want to delete{" "}
+                            <span className="font-bold text-white">{orgToDelete.name}</span>?
+                        </p>
+
+                        <div className="rounded-xl bg-red-500/10 border border-red-500/20 p-3 text-xs text-red-300 space-y-1">
+                            <p className="font-medium">• Inbound calls and texts will no longer route to members.</p>
+                            <p>
+                                • All phone numbers, scheduled events, member accesses, and call records will be
+                                deactivated.
+                            </p>
+                            <p className="text-slate-300 font-semibold">
+                                • All records are preserved in a soft-deleted state and can be restored at any time.
+                            </p>
+                        </div>
+
+                        <div>
+                            <label className="block text-xs font-medium text-slate-300 mb-1">
+                                Please type{" "}
+                                <span className="font-mono text-white select-all font-semibold">
+                                    "{orgToDelete.name}"
+                                </span>{" "}
+                                to confirm:
+                            </label>
+                            <input
+                                type="text"
+                                value={deleteConfirmName}
+                                onChange={(e) => setDeleteConfirmName(e.target.value)}
+                                placeholder={orgToDelete.name}
+                                className="block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-600 focus:border-red-500 focus:outline-none"
+                            />
+                        </div>
+
+                        <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">
+                            <button
+                                type="button"
+                                onClick={() => setOrgToDelete(null)}
+                                className="rounded-xl px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                disabled={deleteConfirmName.trim() !== orgToDelete.name || isDeletingOrg}
+                                onClick={handleSoftDeleteOrg}
+                                className="rounded-xl bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-500 transition shadow disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                                {isDeletingOrg ? "Deleting..." : "Confirm Soft Delete"}
                             </button>
                         </div>
                     </div>

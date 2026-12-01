@@ -89,6 +89,7 @@ router.get("/", requireTenantMember, async (req: Request, res: Response) => {
 
         const now = new Date();
         const events = snapshot.docs
+            .filter((doc: QueryDocumentSnapshot) => !doc.data().isDeleted)
             .map((doc: QueryDocumentSnapshot): EventListItem => {
                 const data = doc.data();
                 const startDate = data.start?.toDate ? data.start.toDate() : new Date(data.start);
@@ -146,6 +147,7 @@ router.get("/current", requireTenantMember, async (req: Request, res: Response) 
         const snapshot = await db.collection("tenants").doc(tenantId).collection("events").get();
 
         const activeEventDoc = snapshot.docs.find((doc: QueryDocumentSnapshot) => {
+            if (doc.data().isDeleted) return false;
             return isEventCurrentlyActive(doc.data(), now);
         });
 

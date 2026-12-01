@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import twilio from "twilio";
 import { db } from "../firebase.js";
-import { requireTenantMember, getTenantIdParam } from "../middleware/tenantAuth.js";
+import { requireTenantMember, requireTenantNonViewer, getTenantIdParam } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 import {
     getTwilioClient,
@@ -106,6 +106,7 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
 
         for (const doc of recordingsSnap.docs) {
             const data = doc.data();
+            if (data.isDeleted) continue;
             const sidKey = (data.callSid as string) || doc.id;
             recordingsByCallSid.set(sidKey, {
                 url: (data.storageUrl as string) || (data.url as string) || "",
@@ -144,6 +145,7 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
         // Add any voicemails from Firestore not present in direct Twilio calls list
         for (const doc of recordingsSnap.docs) {
             const data = doc.data();
+            if (data.isDeleted) continue;
             const sidKey = (data.callSid as string) || doc.id;
             if (!callsBySid.has(sidKey)) {
                 const createdAt =
@@ -235,7 +237,7 @@ router.get("/texts", requireTenantMember, async (req: Request, res: Response) =>
 });
 
 // POST /tenants/:tenantId/texts - Send an SMS message
-router.post("/texts", requireTenantMember, writeRateLimit, async (req: Request, res: Response) => {
+router.post("/texts", requireTenantNonViewer, writeRateLimit, async (req: Request, res: Response) => {
     try {
         const tenantId = getTenantIdParam(req);
         const { to, body, from } = req.body ?? {};
@@ -299,7 +301,7 @@ router.post("/texts", requireTenantMember, writeRateLimit, async (req: Request, 
 });
 
 // POST /tenants/:tenantId/calls - Initiate a call back (Twilio bridge)
-router.post("/calls", requireTenantMember, writeRateLimit, async (req: Request, res: Response) => {
+router.post("/calls", requireTenantNonViewer, writeRateLimit, async (req: Request, res: Response) => {
     try {
         const tenantId = getTenantIdParam(req);
         const { to, memberPhone } = req.body ?? {};
@@ -373,7 +375,7 @@ router.post("/calls", requireTenantMember, writeRateLimit, async (req: Request, 
 });
 
 // POST /tenants/:tenantId/voice/token - Generate a Twilio Voice Access Token for WebRTC in-browser calling
-router.post("/voice/token", requireTenantMember, async (req: Request, res: Response) => {
+router.post("/voice/token", requireTenantNonViewer, async (req: Request, res: Response) => {
     try {
         const tenantId = getTenantIdParam(req);
         const tenant = await loadTenantNumbers(tenantId);
@@ -423,7 +425,7 @@ router.post("/voice/token", requireTenantMember, async (req: Request, res: Respo
 });
 
 // POST /tenants/:tenantId/calls/:callSid/record - Start ad hoc call recording
-router.post("/calls/:callSid/record", requireTenantMember, writeRateLimit, async (req: Request, res: Response) => {
+router.post("/calls/:callSid/record", requireTenantNonViewer, writeRateLimit, async (req: Request, res: Response) => {
     try {
         const tenantId = getTenantIdParam(req);
         const callSid = String(req.params.callSid || "").trim();
@@ -461,7 +463,7 @@ router.post("/calls/:callSid/record", requireTenantMember, writeRateLimit, async
 // POST /tenants/:tenantId/calls/:callSid/recordings/:recordingSid/stop - Stop ad hoc call recording
 router.post(
     "/calls/:callSid/recordings/:recordingSid/stop",
-    requireTenantMember,
+    requireTenantNonViewer,
     writeRateLimit,
     async (req: Request, res: Response) => {
         try {
@@ -491,18 +493,20 @@ router.get("/recordings", requireTenantMember, async (req: Request, res: Respons
         const tenantId = getTenantIdParam(req);
         const snapshot = await db.collection("recordings").where("tenantId", "==", tenantId).get();
 
-        const recordings = snapshot.docs.map((docSnap) => {
-            const data = docSnap.data();
-            const createdAt =
-                data.createdAt && typeof (data.createdAt as { toDate?: () => Date }).toDate === "function"
-                    ? (data.createdAt as { toDate: () => Date }).toDate().toISOString()
-                    : data.createdAt;
-            return {
-                id: docSnap.id,
-                ...data,
-                createdAt
-            };
-        });
+        const recordings = snapshot.docs
+            .filter((docSnap) => !docSnap.data().isDeleted)
+            .map((docSnap) => {
+                const data = docSnap.data();
+                const createdAt =
+                    data.createdAt && typeof (data.createdAt as { toDate?: () => Date }).toDate === "function"
+                        ? (data.createdAt as { toDate: () => Date }).toDate().toISOString()
+                        : data.createdAt;
+                return {
+                    id: docSnap.id,
+                    ...data,
+                    createdAt
+                };
+            });
 
         res.json({ recordings });
     } catch (error) {

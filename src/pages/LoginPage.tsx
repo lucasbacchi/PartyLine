@@ -192,7 +192,7 @@ export default function LoginPage() {
     }
 
     // Email & Password Auth
-    async function handleEmailAuth(e: React.FormEvent) {
+    async function handleEmailAuth(e: React.SubmitEvent<HTMLFormElement>) {
         e.preventDefault();
         setErrorMessage(null);
         setSuccessMessage(null);

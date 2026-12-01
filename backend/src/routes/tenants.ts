@@ -11,25 +11,49 @@ import { writeRateLimit } from "../middleware/rateLimit.js";
 
 const router = Router();
 
+interface BatchedOperation {
+    ref: FirebaseFirestore.DocumentReference;
+    data: Record<string, unknown>;
+    merge?: boolean;
+}
+
+async function commitBatchedUpdates(operations: BatchedOperation[]): Promise<void> {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+        const chunk = operations.slice(i, i + CHUNK_SIZE);
+        const batch = db.batch();
+        for (const op of chunk) {
+            batch.set(op.ref, op.data, { merge: op.merge ?? true });
+        }
+        await batch.commit();
+    }
+}
+
 // GET /tenants - List all organizations the user belongs to
 router.get("/", async (_req: Request, res: Response) => {
     try {
         const uid = res.locals.user.uid;
+        const includeDeleted = _req.query.includeDeleted === "true";
 
         // If system admin, option to list all tenants or user's tenants
         if (res.locals.user.admin === true && _req.query.all === "true") {
             const allTenantsSnap = await db.collection("tenants").limit(50).get();
-            const tenants = allTenantsSnap.docs.map((d: QueryDocumentSnapshot) => ({
-                id: d.id,
-                ...d.data()
-            }));
+            const tenants = allTenantsSnap.docs
+                .filter((d: QueryDocumentSnapshot) => includeDeleted || !d.data().isDeleted)
+                .map((d: QueryDocumentSnapshot) => ({
+                    id: d.id,
+                    ...d.data()
+                }));
             res.json({ tenants });
             return;
         }
 
         // Read from user's memberships
         const membershipsSnap = await db.collection("users").doc(uid).collection("memberships").get();
-        const tenantIds = membershipsSnap.docs.map((d: QueryDocumentSnapshot) => d.id);
+        const activeMemberships = membershipsSnap.docs.filter(
+            (d: QueryDocumentSnapshot) => includeDeleted || (!d.data().isDeleted && d.data().status !== "deleted")
+        );
+        const tenantIds = activeMemberships.map((d: QueryDocumentSnapshot) => d.id);
 
         if (tenantIds.length === 0) {
             res.json({ tenants: [] });
@@ -40,9 +64,9 @@ router.get("/", async (_req: Request, res: Response) => {
         const tenantDocs = await Promise.all(tenantIds.map((id: string) => db.collection("tenants").doc(id).get()));
 
         const tenants = tenantDocs
-            .filter((d: DocumentSnapshot) => d.exists)
+            .filter((d: DocumentSnapshot) => d.exists && (includeDeleted || !d.data()?.isDeleted))
             .map((d: DocumentSnapshot) => {
-                const membership = membershipsSnap.docs.find((m: QueryDocumentSnapshot) => m.id === d.id)?.data();
+                const membership = activeMemberships.find((m: QueryDocumentSnapshot) => m.id === d.id)?.data();
                 return {
                     id: d.id,
                     ...d.data(),
@@ -192,10 +216,16 @@ router.get("/:tenantId", requireTenantMember, async (req: Request, res: Response
             return;
         }
 
+        const data = tenantDoc.data() ?? {};
+        if (data.isDeleted && req.query.includeDeleted !== "true") {
+            res.status(404).json({ error: "Organization has been deleted." });
+            return;
+        }
+
         res.json({
             tenant: {
                 id: tenantDoc.id,
-                ...tenantDoc.data(),
+                ...data,
                 userRole: res.locals.tenantRole
             }
         });
@@ -271,37 +301,313 @@ router.patch("/:tenantId", requireTenantAdmin, writeRateLimit, async (req: Reque
     }
 });
 
-// DELETE /tenants/:tenantId - Delete organization (Owner only)
+// DELETE /tenants/:tenantId - Soft-delete organization and its records (Owner only)
 router.delete("/:tenantId", requireTenantOwner, writeRateLimit, async (req: Request, res: Response) => {
     try {
         const tenantId = getTenantIdParam(req);
+        const uid = res.locals.user.uid;
         const tenantRef = db.collection("tenants").doc(tenantId);
+        const tenantDoc = await tenantRef.get();
 
-        // Remove memberships from all users in this tenant
-        const membersSnap = await tenantRef.collection("members").get();
-        const batch = db.batch();
-
-        for (const memberDoc of membersSnap.docs) {
-            const userMembershipRef = db.collection("users").doc(memberDoc.id).collection("memberships").doc(tenantId);
-            batch.delete(userMembershipRef);
-            batch.delete(memberDoc.ref);
+        if (!tenantDoc.exists) {
+            res.status(404).json({ error: "Organization not found." });
+            return;
         }
 
-        // Remove events
+        const tenantData = tenantDoc.data() ?? {};
+        if (tenantData.isDeleted) {
+            res.status(400).json({ error: "Organization is already deleted." });
+            return;
+        }
+
+        const now = new Date();
+        const operations: BatchedOperation[] = [];
+
+        // 1. Soft-delete tenant doc
+        operations.push({
+            ref: tenantRef,
+            data: {
+                isDeleted: true,
+                status: "deleted",
+                deletedAt: now,
+                deletedBy: uid,
+                updatedAt: now
+            }
+        });
+
+        // 2. Soft-delete members and user memberships
+        const membersSnap = await tenantRef.collection("members").get();
+        for (const memberDoc of membersSnap.docs) {
+            operations.push({
+                ref: memberDoc.ref,
+                data: {
+                    isDeleted: true,
+                    status: "deleted",
+                    deletedAt: now,
+                    updatedAt: now
+                }
+            });
+            const userMembershipRef = db.collection("users").doc(memberDoc.id).collection("memberships").doc(tenantId);
+            operations.push({
+                ref: userMembershipRef,
+                data: {
+                    isDeleted: true,
+                    status: "deleted",
+                    deletedAt: now,
+                    updatedAt: now
+                }
+            });
+        }
+
+        // 3. Soft-delete events
         const eventsSnap = await tenantRef.collection("events").get();
         for (const eventDoc of eventsSnap.docs) {
-            batch.delete(eventDoc.ref);
+            operations.push({
+                ref: eventDoc.ref,
+                data: {
+                    isDeleted: true,
+                    deletedAt: now,
+                    updatedAt: now
+                }
+            });
         }
 
-        // Remove tenant doc
-        batch.delete(tenantRef);
+        // 4. Soft-delete invites in tenant subcollection and global invites index
+        const invitesSnap = await tenantRef.collection("invites").get();
+        for (const inviteDoc of invitesSnap.docs) {
+            operations.push({
+                ref: inviteDoc.ref,
+                data: {
+                    isDeleted: true,
+                    status: "deleted",
+                    deletedAt: now,
+                    updatedAt: now
+                }
+            });
+            const code = inviteDoc.data()?.code;
+            if (code && typeof code === "string") {
+                operations.push({
+                    ref: db.collection("invites").doc(code),
+                    data: {
+                        isDeleted: true,
+                        status: "deleted",
+                        deletedAt: now,
+                        updatedAt: now
+                    }
+                });
+            }
+        }
 
-        await batch.commit();
+        if (tenantData.inviteCode && typeof tenantData.inviteCode === "string") {
+            operations.push({
+                ref: db.collection("invites").doc(tenantData.inviteCode),
+                data: {
+                    isDeleted: true,
+                    status: "deleted",
+                    deletedAt: now,
+                    updatedAt: now
+                }
+            });
+        }
 
-        res.status(204).send();
+        // 5. Soft-delete recordings
+        const recordingsSnap = await db.collection("recordings").where("tenantId", "==", tenantId).get();
+        for (const recordingDoc of recordingsSnap.docs) {
+            operations.push({
+                ref: recordingDoc.ref,
+                data: {
+                    isDeleted: true,
+                    deletedAt: now,
+                    updatedAt: now
+                }
+            });
+        }
+
+        // 6. Soft-delete twilio_events
+        const twilioEventsSnap = await db.collection("twilio_events").where("tenantId", "==", tenantId).get();
+        for (const eventDoc of twilioEventsSnap.docs) {
+            operations.push({
+                ref: eventDoc.ref,
+                data: {
+                    isDeleted: true,
+                    deletedAt: now,
+                    updatedAt: now
+                }
+            });
+        }
+
+        await commitBatchedUpdates(operations);
+
+        res.json({
+            success: true,
+            message: "Organization and all related records have been soft-deleted successfully.",
+            tenantId,
+            deletedAt: now.toISOString()
+        });
     } catch (error) {
-        console.error("Organization deletion failed", error);
+        console.error("Organization soft deletion failed", error);
         res.status(500).json({ error: error instanceof Error ? error.message : "Unable to delete organization." });
+    }
+});
+
+// POST /tenants/:tenantId/restore - Restore a soft-deleted organization and its records
+router.post("/:tenantId/restore", writeRateLimit, async (req: Request, res: Response) => {
+    try {
+        const tenantId = getTenantIdParam(req);
+        const uid = res.locals.user.uid;
+        const tenantRef = db.collection("tenants").doc(tenantId);
+        const tenantDoc = await tenantRef.get();
+
+        if (!tenantDoc.exists) {
+            res.status(404).json({ error: "Organization not found." });
+            return;
+        }
+
+        const tenantData = tenantDoc.data() ?? {};
+        const isOwner = tenantData.ownerUid === uid;
+        const isSystemAdmin = res.locals.user?.admin === true;
+
+        if (!isOwner && !isSystemAdmin) {
+            res.status(403).json({
+                error: "Only the organization owner or system administrator can restore this organization."
+            });
+            return;
+        }
+
+        if (!tenantData.isDeleted) {
+            res.status(400).json({ error: "Organization is not deleted." });
+            return;
+        }
+
+        const now = new Date();
+        const operations: BatchedOperation[] = [];
+
+        // 1. Restore tenant doc
+        operations.push({
+            ref: tenantRef,
+            data: {
+                isDeleted: false,
+                status: "active",
+                deletedAt: null,
+                deletedBy: null,
+                restoredAt: now,
+                restoredBy: uid,
+                updatedAt: now
+            }
+        });
+
+        // 2. Restore members and user memberships
+        const membersSnap = await tenantRef.collection("members").get();
+        for (const memberDoc of membersSnap.docs) {
+            operations.push({
+                ref: memberDoc.ref,
+                data: {
+                    isDeleted: false,
+                    status: "active",
+                    deletedAt: null,
+                    updatedAt: now
+                }
+            });
+            const userMembershipRef = db.collection("users").doc(memberDoc.id).collection("memberships").doc(tenantId);
+            operations.push({
+                ref: userMembershipRef,
+                data: {
+                    isDeleted: false,
+                    status: "active",
+                    deletedAt: null,
+                    updatedAt: now
+                }
+            });
+        }
+
+        // 3. Restore events
+        const eventsSnap = await tenantRef.collection("events").get();
+        for (const eventDoc of eventsSnap.docs) {
+            operations.push({
+                ref: eventDoc.ref,
+                data: {
+                    isDeleted: false,
+                    deletedAt: null,
+                    updatedAt: now
+                }
+            });
+        }
+
+        // 4. Restore invites
+        const invitesSnap = await tenantRef.collection("invites").get();
+        for (const inviteDoc of invitesSnap.docs) {
+            operations.push({
+                ref: inviteDoc.ref,
+                data: {
+                    isDeleted: false,
+                    status: "active",
+                    deletedAt: null,
+                    updatedAt: now
+                }
+            });
+            const code = inviteDoc.data()?.code;
+            if (code && typeof code === "string") {
+                operations.push({
+                    ref: db.collection("invites").doc(code),
+                    data: {
+                        isDeleted: false,
+                        status: "active",
+                        deletedAt: null,
+                        updatedAt: now
+                    }
+                });
+            }
+        }
+
+        if (tenantData.inviteCode && typeof tenantData.inviteCode === "string") {
+            operations.push({
+                ref: db.collection("invites").doc(tenantData.inviteCode),
+                data: {
+                    isDeleted: false,
+                    status: "active",
+                    deletedAt: null,
+                    updatedAt: now
+                }
+            });
+        }
+
+        // 5. Restore recordings
+        const recordingsSnap = await db.collection("recordings").where("tenantId", "==", tenantId).get();
+        for (const recordingDoc of recordingsSnap.docs) {
+            operations.push({
+                ref: recordingDoc.ref,
+                data: {
+                    isDeleted: false,
+                    deletedAt: null,
+                    updatedAt: now
+                }
+            });
+        }
+
+        // 6. Restore twilio_events
+        const twilioEventsSnap = await db.collection("twilio_events").where("tenantId", "==", tenantId).get();
+        for (const eventDoc of twilioEventsSnap.docs) {
+            operations.push({
+                ref: eventDoc.ref,
+                data: {
+                    isDeleted: false,
+                    deletedAt: null,
+                    updatedAt: now
+                }
+            });
+        }
+
+        await commitBatchedUpdates(operations);
+
+        res.json({
+            success: true,
+            message: "Organization and all related records have been restored successfully.",
+            tenantId,
+            restoredAt: now.toISOString()
+        });
+    } catch (error) {
+        console.error("Organization restoration failed", error);
+        res.status(500).json({ error: error instanceof Error ? error.message : "Unable to restore organization." });
     }
 });
 

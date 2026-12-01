@@ -307,7 +307,7 @@ export default function OrgOnboardingPage() {
         }
     }
 
-    async function handleJoinOrg(e: React.FormEvent) {
+    async function handleJoinOrg(e: React.SubmitEvent<HTMLFormElement>) {
         e.preventDefault();
         if (!joinCode.trim()) {
             setJoinError("Please enter your organization invite code.");
