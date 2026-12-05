@@ -9,6 +9,7 @@ export const AUDIT_CATEGORIES = [
     "event",
     "phone",
     "invite",
+    "contact",
     "admin"
 ] as const;
 

@@ -21,6 +21,7 @@ import {
     maybeSendHostOnboardingSms,
     prepareExternalOutboundSms,
     resolveActiveEventAndHost,
+    resolveSavedContactName,
     updateSmsOptOutStatus
 } from "./smsProxy.js";
 import usersRouter from "./routes/users.js";
@@ -1099,7 +1100,9 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
                     const externalName =
                         activeEvent.renterName && activeEvent.renterPhone === normalizedFrom
                             ? activeEvent.renterName
-                            : null;
+                            : activeEvent.dayOfContactName && activeEvent.dayOfContactPhone === normalizedFrom
+                              ? activeEvent.dayOfContactName
+                              : await resolveSavedContactName(matchedTenantId, normalizedFrom);
 
                     try {
                         await forwardExternalSmsToHost({

@@ -19,7 +19,8 @@ const CLIENT_ALLOWED_CATEGORIES = new Set<AuditCategory>([
     "member",
     "event",
     "phone",
-    "invite"
+    "invite",
+    "contact"
 ]);
 
 function toIsoString(value: unknown): string {

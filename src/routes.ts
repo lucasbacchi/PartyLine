@@ -7,6 +7,7 @@ export default [
     route("events", "pages/EventsPage.tsx"),
     route("calls", "pages/CallHistoryPage.tsx"),
     route("texts", "pages/SMSInboxPage.tsx"),
+    route("contacts", "pages/ContactsPage.tsx"),
     route("org/users", "pages/OrgUsersPage.tsx"),
     route("org/settings", "pages/OrgSettingsPage.tsx"),
     route("org/new", "pages/OrgOnboardingPage.tsx"),

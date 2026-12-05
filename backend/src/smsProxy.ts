@@ -446,7 +446,35 @@ export interface ResolvedActiveEvent {
     title: string;
     renterName: string | null;
     renterPhone: string | null;
+    dayOfContactName: string | null;
+    dayOfContactPhone: string | null;
     onDutyHost: ResolvedOnDutyHost | null;
+}
+
+export async function resolveSavedContactName(tenantId: string, phone: string): Promise<string | null> {
+    const normalized = normalizePhoneNumber(phone) ?? phone.trim();
+    if (!normalized) return null;
+    try {
+        const snap = await db
+            .collection("tenants")
+            .doc(tenantId)
+            .collection("contacts")
+            .where("phoneNumber", "==", normalized)
+            .limit(1)
+            .get();
+        if (snap.empty) return null;
+        const data = snap.docs[0].data();
+        const fullName = [data.firstName, data.lastName]
+            .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+            .map((s) => s.trim())
+            .join(" ");
+        if (fullName) return fullName;
+        if (typeof data.nickname === "string" && data.nickname.trim()) return data.nickname.trim();
+        if (typeof data.organization === "string" && data.organization.trim()) return data.organization.trim();
+        return null;
+    } catch {
+        return null;
+    }
 }
 
 export async function resolveActiveEventAndHost(tenantId: string): Promise<ResolvedActiveEvent | null> {
@@ -520,6 +548,12 @@ export async function resolveActiveEventAndHost(tenantId: string): Promise<Resol
         title: typeof data.title === "string" && data.title.trim() ? data.title.trim() : "On Duty",
         renterName: typeof data.renterName === "string" && data.renterName.trim() ? data.renterName.trim() : null,
         renterPhone: typeof data.renterPhone === "string" ? normalizePhoneNumber(data.renterPhone) : null,
+        dayOfContactName:
+            typeof data.dayOfContactName === "string" && data.dayOfContactName.trim()
+                ? data.dayOfContactName.trim()
+                : null,
+        dayOfContactPhone:
+            typeof data.dayOfContactPhone === "string" ? normalizePhoneNumber(data.dayOfContactPhone) : null,
         onDutyHost
     };
 }

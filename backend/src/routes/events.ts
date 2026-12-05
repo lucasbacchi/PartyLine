@@ -178,8 +178,12 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         const tenantId = getTenantIdParam(req);
         const {
             title,
+            renterContactId,
             renterName,
             renterPhone,
+            dayOfContactId,
+            dayOfContactName,
+            dayOfContactPhone,
             start,
             end,
             primaryUid,
@@ -220,8 +224,13 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         const now = new Date();
         const eventData = {
             title: title.trim().slice(0, 150),
+            renterContactId:
+                typeof renterContactId === "string" && renterContactId.trim() ? renterContactId.trim() : null,
             renterName: typeof renterName === "string" ? renterName.trim().slice(0, 100) : "",
             renterPhone: typeof renterPhone === "string" ? renterPhone.trim() : "",
+            dayOfContactId: typeof dayOfContactId === "string" && dayOfContactId.trim() ? dayOfContactId.trim() : null,
+            dayOfContactName: typeof dayOfContactName === "string" ? dayOfContactName.trim().slice(0, 100) : "",
+            dayOfContactPhone: typeof dayOfContactPhone === "string" ? dayOfContactPhone.trim() : "",
             start: startDate,
             end: endDate,
             primaryUid: primaryUid ?? null,
@@ -297,8 +306,12 @@ router.patch("/:eventId", requireTenantAdmin, writeRateLimit, async (req: Reques
 
         const {
             title,
+            renterContactId,
             renterName,
             renterPhone,
+            dayOfContactId,
+            dayOfContactName,
+            dayOfContactPhone,
             start,
             end,
             primaryUid,
@@ -314,8 +327,12 @@ router.patch("/:eventId", requireTenantAdmin, writeRateLimit, async (req: Reques
         } = req.body ?? {};
 
         if (title !== undefined) updates.title = String(title).trim().slice(0, 150);
+        if (renterContactId !== undefined) updates.renterContactId = renterContactId || null;
         if (renterName !== undefined) updates.renterName = String(renterName).trim().slice(0, 100);
         if (renterPhone !== undefined) updates.renterPhone = String(renterPhone).trim();
+        if (dayOfContactId !== undefined) updates.dayOfContactId = dayOfContactId || null;
+        if (dayOfContactName !== undefined) updates.dayOfContactName = String(dayOfContactName).trim().slice(0, 100);
+        if (dayOfContactPhone !== undefined) updates.dayOfContactPhone = String(dayOfContactPhone).trim();
         if (start !== undefined) updates.start = parseDate(start, "start");
         if (end !== undefined) updates.end = parseDate(end, "end");
         if (primaryUid !== undefined) updates.primaryUid = primaryUid;

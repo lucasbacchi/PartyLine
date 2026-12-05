@@ -2,7 +2,7 @@ import type { User } from "firebase/auth";
 import { getFirebaseAppCheckToken } from "../firebase";
 import { getApiBaseUrl } from "./apiUrl";
 
-export type ClientAuditCategory = "account" | "organization" | "member" | "event" | "phone" | "invite";
+export type ClientAuditCategory = "account" | "organization" | "member" | "event" | "phone" | "invite" | "contact";
 export type ClientAuditSeverity = "info" | "warning" | "error";
 
 export async function logClientAuditEvent(

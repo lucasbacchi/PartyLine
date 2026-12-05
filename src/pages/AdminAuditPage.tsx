@@ -55,6 +55,7 @@ const CATEGORY_BADGE_CLASS: Record<string, string> = {
     event: "border-cyan-500/30 bg-cyan-500/10 text-cyan-300",
     phone: "border-teal-500/30 bg-teal-500/10 text-teal-300",
     invite: "border-sky-500/30 bg-sky-500/10 text-sky-300",
+    contact: "border-amber-500/30 bg-amber-500/10 text-amber-300",
     admin: "border-rose-500/30 bg-rose-500/10 text-rose-300"
 };
 

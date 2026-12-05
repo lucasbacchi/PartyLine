@@ -1,20 +1,27 @@
 import { useState, useEffect, useMemo } from "react";
+import { useNavigate } from "react-router";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
-import { useApp } from "../context/AppContext";
+import { ContactActionIcons, ContactFormModal, ContactQuickViewModal } from "../components/ContactModals";
+import { useApp, type OrgContact } from "../context/AppContext";
 import { useWebRTCCall } from "../context/WebRTCCallContext";
 import { db } from "../firebase";
 import { collection, onSnapshot } from "firebase/firestore";
 import { fetchTwilioCalls, sendTwilioText, formatHistoryTimestamp, type TwilioCallHistoryItem } from "../twilioHistory";
+import { findContactByPhone, getContactDisplayName, phonesMatch } from "../utils/contacts";
 import { type Event, findMatchingEvent } from "./EventsPage";
 import {
+    IconAddressBook,
+    IconBuilding,
+    IconMessageSquare,
     IconPhone,
     IconSend,
     IconCalendar,
     IconUser,
     IconSearch,
     IconCheckCircle,
-    IconMicrophone
+    IconMicrophone,
+    IconUserPlus
 } from "../components/Icons";
 
 export function meta() {
@@ -50,9 +57,11 @@ function formatDayLabel(dateString: string | null): string {
 }
 
 export default function CallHistoryPage() {
-    const { currentTenant, isLoadingTenants, user, members } = useApp();
+    const { currentTenant, isLoadingTenants, user, members, contacts } = useApp();
     const { startCall } = useWebRTCCall();
+    const navigate = useNavigate();
     const isViewer = currentTenant?.userRole === "viewer";
+    const isAdminOrOwner = currentTenant?.userRole === "owner" || currentTenant?.userRole === "admin";
     const [calls, setCalls] = useState<TwilioCallHistoryItem[]>([]);
     const [events, setEvents] = useState<Event[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -62,6 +71,12 @@ export default function CallHistoryPage() {
     const [viewMode, setViewMode] = useState<ViewMode>("caller");
     const [searchQuery, setSearchQuery] = useState("");
     const [selectedCaller, setSelectedCaller] = useState<string | null>(null);
+    const [saveContactTarget, setSaveContactTarget] = useState<{
+        contact?: OrgContact | null;
+        phoneNumber: string;
+        fallbackName?: string;
+    } | null>(null);
+    const [viewContactTarget, setViewContactTarget] = useState<OrgContact | null>(null);
 
     // SMS sending state
     const [activeInlineSmsId, setActiveInlineSmsId] = useState<string | null>(null);
@@ -103,6 +118,10 @@ export default function CallHistoryPage() {
                             title: data.title || "Rental Event",
                             renterName: data.renterName || "",
                             renterPhone: data.renterPhone || "",
+                            renterContactId: data.renterContactId || undefined,
+                            dayOfContactId: data.dayOfContactId || undefined,
+                            dayOfContactName: data.dayOfContactName || "",
+                            dayOfContactPhone: data.dayOfContactPhone || "",
                             start: startDate,
                             end: endDate,
                             primaryUid: data.primaryUid,
@@ -151,36 +170,50 @@ export default function CallHistoryPage() {
         return () => controller.abort();
     }, [currentTenant?.id, isLoadingTenants, user]);
 
-    // Helper: Identify contact name from phone number
+    // Helper: Identify contact name from phone number (saved contacts, team members, or events)
     const resolveContactName = (phone: string): string | undefined => {
         const clean = phone.replace(/\D/g, "");
         if (!clean) return undefined;
+
+        const savedContact = findContactByPhone(contacts, phone);
+        if (savedContact) return getContactDisplayName(savedContact);
 
         // Check members
         const matchedMember = members.find((m) => m.phoneNumber && m.phoneNumber.replace(/\D/g, "") === clean);
         if (matchedMember) return `${matchedMember.displayName} (Team)`;
 
-        // Check renters in events
-        const matchedEvent = events.find((e) => e.renterPhone && e.renterPhone.replace(/\D/g, "") === clean);
-        if (matchedEvent && matchedEvent.renterName) return `${matchedEvent.renterName} (Renter)`;
+        // Check renters / day-of contacts in events
+        const matchedRenterEvent = events.find((e) => e.renterPhone && phonesMatch(e.renterPhone, phone));
+        if (matchedRenterEvent && matchedRenterEvent.renterName) return `${matchedRenterEvent.renterName} (Renter)`;
+
+        const matchedDayOfEvent = events.find((e) => e.dayOfContactPhone && phonesMatch(e.dayOfContactPhone, phone));
+        if (matchedDayOfEvent && matchedDayOfEvent.dayOfContactName) {
+            return `${matchedDayOfEvent.dayOfContactName} (Day-of Contact)`;
+        }
 
         return undefined;
     };
 
-    // Filter calls by search (including transcripts and voicemails)
+    // Filter calls by search (including transcripts, voicemails, and saved contacts)
     const filteredCalls = useMemo(() => {
         if (!searchQuery.trim()) return calls;
         const q = searchQuery.toLowerCase();
-        return calls.filter(
-            (c) =>
+        return calls.filter((c) => {
+            const partner = c.direction.startsWith("inbound") ? c.from : c.to;
+            const resolved = partner ? resolveContactName(partner) : undefined;
+            const saved = partner ? findContactByPhone(contacts, partner) : undefined;
+            return (
                 c.from.toLowerCase().includes(q) ||
                 c.to.toLowerCase().includes(q) ||
                 c.status.toLowerCase().includes(q) ||
                 (c.transcriptionText && c.transcriptionText.toLowerCase().includes(q)) ||
                 (c.isVoicemail && "voicemail".includes(q)) ||
-                (c.recordingUrl && "recording".includes(q))
-        );
-    }, [calls, searchQuery]);
+                (c.recordingUrl && "recording".includes(q)) ||
+                Boolean(resolved && resolved.toLowerCase().includes(q)) ||
+                Boolean(saved?.organization && saved.organization.toLowerCase().includes(q))
+            );
+        });
+    }, [calls, searchQuery, contacts, members, events]);
 
     // Grouping by Caller (Call Threads)
     const callerThreads = useMemo(() => {
@@ -222,7 +255,7 @@ export default function CallHistoryPage() {
             const timeB = Date.parse(b.lastCall.createdAt || b.lastCall.startedAt || "") || 0;
             return timeB - timeA;
         });
-    }, [filteredCalls, members, events]);
+    }, [filteredCalls, members, events, contacts]);
 
     // Auto-select first caller thread
     useEffect(() => {
@@ -280,6 +313,9 @@ export default function CallHistoryPage() {
     };
 
     const activeCallerThread = callerThreads.find((t) => t.callerNumber === selectedCaller);
+    const activeCallerSavedContact = activeCallerThread
+        ? findContactByPhone(contacts, activeCallerThread.callerNumber)
+        : undefined;
     const activeCallerCalls = useMemo(() => {
         if (!activeCallerThread) return [];
         return [...activeCallerThread.calls].sort((a, b) => {
@@ -443,10 +479,10 @@ export default function CallHistoryPage() {
                         <div className="lg:col-span-8 rounded-2xl border border-slate-800 bg-slate-900 overflow-hidden flex flex-col shadow-xl">
                             {activeCallerThread ? (
                                 <>
-                                    {/* Caller Header with Call Back Button */}
-                                    <div className="border-b border-slate-800 p-4 bg-slate-950/70 flex items-center justify-between gap-3">
+                                    {/* Caller Header with Call Back, Message & Contact Buttons */}
+                                    <div className="border-b border-slate-800 p-4 bg-slate-950/70 flex flex-wrap items-center justify-between gap-3">
                                         <div className="min-w-0">
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex flex-wrap items-center gap-2">
                                                 <h3 className="font-bold text-white text-sm font-mono truncate">
                                                     {activeCallerThread.contactName || activeCallerThread.callerNumber}
                                                 </h3>
@@ -455,6 +491,17 @@ export default function CallHistoryPage() {
                                                         ({activeCallerThread.callerNumber})
                                                     </span>
                                                 )}
+                                                {activeCallerSavedContact?.organization && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setViewContactTarget(activeCallerSavedContact)}
+                                                        className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300 hover:bg-indigo-500/25 transition cursor-pointer"
+                                                        title="View organization and linked contacts"
+                                                    >
+                                                        <IconBuilding className="h-3 w-3" />
+                                                        {activeCallerSavedContact.organization}
+                                                    </button>
+                                                )}
                                             </div>
                                             <p className="text-[11px] text-slate-400 mt-0.5">
                                                 {activeCallerCalls.length} call
@@ -462,23 +509,66 @@ export default function CallHistoryPage() {
                                             </p>
                                         </div>
 
-                                        {/* Call Back Button */}
-                                        {!isViewer && (
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    startCall(
-                                                        activeCallerThread.callerNumber,
-                                                        activeCallerThread.contactName
-                                                    )
-                                                }
-                                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition shadow-lg shadow-emerald-600/20"
-                                                title={`Call back ${activeCallerThread.callerNumber} from organization number`}
-                                            >
-                                                <IconPhone className="h-4 w-4" />
-                                                Call Back Now
-                                            </button>
-                                        )}
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {activeCallerSavedContact ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setViewContactTarget(activeCallerSavedContact)}
+                                                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
+                                                    title="View saved contact info and linked organization"
+                                                >
+                                                    <IconAddressBook className="h-3.5 w-3.5" />
+                                                    Contact Info
+                                                </button>
+                                            ) : isAdminOrOwner ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setSaveContactTarget({
+                                                            phoneNumber: activeCallerThread.callerNumber,
+                                                            fallbackName: activeCallerThread.contactName
+                                                        })
+                                                    }
+                                                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
+                                                    title="Save this number in Contacts"
+                                                >
+                                                    <IconUserPlus className="h-3.5 w-3.5" />
+                                                    Save to Contacts
+                                                </button>
+                                            ) : null}
+
+                                            {!isViewer && (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            navigate(
+                                                                `/texts?to=${encodeURIComponent(activeCallerThread.callerNumber)}`
+                                                            )
+                                                        }
+                                                        className="inline-flex items-center gap-1.5 rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-2 text-xs font-semibold text-blue-300 hover:bg-blue-500/20 transition cursor-pointer"
+                                                        title={`Open SMS thread with ${activeCallerThread.callerNumber}`}
+                                                    >
+                                                        <IconMessageSquare className="h-3.5 w-3.5" />
+                                                        Message
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            startCall(
+                                                                activeCallerThread.callerNumber,
+                                                                activeCallerThread.contactName
+                                                            )
+                                                        }
+                                                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition shadow-lg shadow-emerald-600/20 cursor-pointer"
+                                                        title={`Call back ${activeCallerThread.callerNumber} from organization number`}
+                                                    >
+                                                        <IconPhone className="h-4 w-4" />
+                                                        Call Back Now
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
                                     </div>
 
                                     {/* Call Logs Stream */}
@@ -699,6 +789,19 @@ export default function CallHistoryPage() {
                                                                                 ? `${partnerName} (${partnerPhone})`
                                                                                 : partnerPhone}
                                                                         </span>
+                                                                        <ContactActionIcons
+                                                                            phoneNumber={partnerPhone}
+                                                                            fallbackName={partnerName}
+                                                                            eventContext={matchedEvent?.title}
+                                                                            showCall={false}
+                                                                            showMessage={false}
+                                                                            onOpenSaveModal={(prefill) =>
+                                                                                setSaveContactTarget(prefill)
+                                                                            }
+                                                                            onOpenViewModal={(c) =>
+                                                                                setViewContactTarget(c)
+                                                                            }
+                                                                        />
                                                                         <span className="text-[11px] capitalize text-slate-400">
                                                                             · {call.status.replaceAll("-", " ")}
                                                                         </span>
@@ -855,6 +958,29 @@ export default function CallHistoryPage() {
                 )}
             </main>
             <Footer />
+
+            {/* Contact Save / Quick-View Modals */}
+            {saveContactTarget && (
+                <ContactFormModal
+                    contact={saveContactTarget.contact}
+                    initialPhone={saveContactTarget.phoneNumber}
+                    initialNickname={
+                        !saveContactTarget.contact && saveContactTarget.fallbackName
+                            ? saveContactTarget.fallbackName.replace(/\s*\([^)]*\)\s*$/, "")
+                            : ""
+                    }
+                    onClose={() => setSaveContactTarget(null)}
+                    onSaved={(_id, summary) => showToast(`Saved contact ${summary.displayName}`)}
+                />
+            )}
+
+            {viewContactTarget && (
+                <ContactQuickViewModal
+                    contact={viewContactTarget}
+                    onClose={() => setViewContactTarget(null)}
+                    onEditContact={(c) => setSaveContactTarget({ contact: c, phoneNumber: c.phoneNumber })}
+                />
+            )}
 
             {/* Toast Confirmation */}
             {toastMessage && (

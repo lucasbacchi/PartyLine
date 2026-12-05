@@ -1,20 +1,27 @@
 import { useEffect, useState, useMemo, useRef } from "react";
+import { useSearchParams } from "react-router";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
-import { useApp } from "../context/AppContext";
+import { ContactActionIcons, ContactFormModal, ContactQuickViewModal } from "../components/ContactModals";
+import { useApp, type OrgContact } from "../context/AppContext";
 import { useWebRTCCall } from "../context/WebRTCCallContext";
 import { db } from "../firebase";
 import { collection, onSnapshot } from "firebase/firestore";
 import { sendTwilioText, formatHistoryTimestamp, type TwilioTextHistoryItem } from "../twilioHistory";
+import { findContactByPhone, getContactDisplayName, phonesMatch } from "../utils/contacts";
+import { formatPhoneDisplay, normalizePhoneNumber } from "../utils/phone";
 import { type Event, findMatchingEvent } from "./EventsPage";
 import {
+    IconAddressBook,
+    IconBuilding,
     IconPhone,
     IconSend,
     IconCalendar,
     IconUser,
     IconSearch,
     IconMessageSquare,
-    IconCheckCircle
+    IconCheckCircle,
+    IconUserPlus
 } from "../components/Icons";
 
 export function meta() {
@@ -54,6 +61,7 @@ export default function SMSInbox() {
         isLoadingTenants,
         user,
         members,
+        contacts,
         smsMessages: messages,
         isLoadingSms: isLoading,
         smsError: error,
@@ -64,13 +72,21 @@ export default function SMSInbox() {
         prependSmsMessage
     } = useApp();
     const { startCall } = useWebRTCCall();
+    const [searchParams, setSearchParams] = useSearchParams();
     const isViewer = currentTenant?.userRole === "viewer";
+    const isAdminOrOwner = currentTenant?.userRole === "owner" || currentTenant?.userRole === "admin";
     const [events, setEvents] = useState<Event[]>([]);
 
     // View options
     const [viewMode, setViewMode] = useState<ViewMode>("sender");
     const [searchQuery, setSearchQuery] = useState("");
     const [selectedContact, setSelectedContact] = useState<string | null>(null);
+    const [saveContactTarget, setSaveContactTarget] = useState<{
+        contact?: OrgContact | null;
+        phoneNumber: string;
+        fallbackName?: string;
+    } | null>(null);
+    const [viewContactTarget, setViewContactTarget] = useState<OrgContact | null>(null);
 
     // Replying state
     const [replyText, setReplyText] = useState("");
@@ -117,6 +133,10 @@ export default function SMSInbox() {
                             title: data.title || "Rental Event",
                             renterName: data.renterName || "",
                             renterPhone: data.renterPhone || "",
+                            renterContactId: data.renterContactId || undefined,
+                            dayOfContactId: data.dayOfContactId || undefined,
+                            dayOfContactName: data.dayOfContactName || "",
+                            dayOfContactPhone: data.dayOfContactPhone || "",
                             start: startDate,
                             end: endDate,
                             primaryUid: data.primaryUid,
@@ -138,31 +158,47 @@ export default function SMSInbox() {
         return () => unsubscribe();
     }, [currentTenant?.id]);
 
-    // Helper: Identify contact name from phone number (matching events or members)
+    // Helper: Identify contact name from phone number (saved contacts, team members, or events)
     const resolveContactName = (phone: string): string | undefined => {
         const clean = phone.replace(/\D/g, "");
         if (!clean) return undefined;
+
+        const savedContact = findContactByPhone(contacts, phone);
+        if (savedContact) return getContactDisplayName(savedContact);
 
         // Check members
         const matchedMember = members.find((m) => m.phoneNumber && m.phoneNumber.replace(/\D/g, "") === clean);
         if (matchedMember) return `${matchedMember.displayName} (Team)`;
 
-        // Check renters in events
-        const matchedEvent = events.find((e) => e.renterPhone && e.renterPhone.replace(/\D/g, "") === clean);
-        if (matchedEvent && matchedEvent.renterName) return `${matchedEvent.renterName} (Renter)`;
+        // Check renters / day-of contacts in events
+        const matchedRenterEvent = events.find((e) => e.renterPhone && phonesMatch(e.renterPhone, phone));
+        if (matchedRenterEvent && matchedRenterEvent.renterName) return `${matchedRenterEvent.renterName} (Renter)`;
+
+        const matchedDayOfEvent = events.find((e) => e.dayOfContactPhone && phonesMatch(e.dayOfContactPhone, phone));
+        if (matchedDayOfEvent && matchedDayOfEvent.dayOfContactName) {
+            return `${matchedDayOfEvent.dayOfContactName} (Day-of Contact)`;
+        }
 
         return undefined;
     };
 
-    // Filtered messages by search
+    // Filtered messages by search (matches message text, phone numbers, and saved contact names/orgs)
     const filteredMessages = useMemo(() => {
         if (!searchQuery.trim()) return messages;
         const q = searchQuery.toLowerCase();
-        return messages.filter(
-            (m) =>
-                m.body.toLowerCase().includes(q) || m.from.toLowerCase().includes(q) || m.to.toLowerCase().includes(q)
-        );
-    }, [messages, searchQuery]);
+        return messages.filter((m) => {
+            const partner = m.direction === "inbound" ? m.from : m.to;
+            const resolved = partner ? resolveContactName(partner) : undefined;
+            const saved = partner ? findContactByPhone(contacts, partner) : undefined;
+            return (
+                m.body.toLowerCase().includes(q) ||
+                m.from.toLowerCase().includes(q) ||
+                m.to.toLowerCase().includes(q) ||
+                Boolean(resolved && resolved.toLowerCase().includes(q)) ||
+                Boolean(saved?.organization && saved.organization.toLowerCase().includes(q))
+            );
+        });
+    }, [messages, searchQuery, contacts, members, events]);
 
     // Grouping by Sender / Caller (Conversation Threads)
     const threads = useMemo(() => {
@@ -203,14 +239,33 @@ export default function SMSInbox() {
             const timeB = Date.parse(b.lastMessage.sentAt || b.lastMessage.createdAt || "") || 0;
             return timeB - timeA;
         });
-    }, [filteredMessages, members, events, isSmsMessageUnread]);
+    }, [filteredMessages, members, events, contacts, isSmsMessageUnread]);
 
-    // Auto-select first thread if none selected
+    const targetToParam = searchParams.get("to");
+    const pendingRecipient = useMemo(() => {
+        if (!targetToParam?.trim()) return null;
+        return normalizePhoneNumber(targetToParam) ?? targetToParam.trim();
+    }, [targetToParam]);
+
+    // Handle ?to= deep link from Contacts, Events, or Call History
     useEffect(() => {
+        if (!pendingRecipient) return;
+        setViewMode("sender");
+        const matched = threads.find((t) => phonesMatch(t.contactNumber, pendingRecipient));
+        if (matched) {
+            setSelectedContact(matched.contactNumber);
+        } else {
+            setSelectedContact(pendingRecipient);
+        }
+    }, [pendingRecipient, threads]);
+
+    // Auto-select first thread if none selected (unless composing to a ?to= recipient)
+    useEffect(() => {
+        if (pendingRecipient) return;
         if (threads.length > 0 && (!selectedContact || !threads.some((t) => t.contactNumber === selectedContact))) {
             setSelectedContact(threads[0].contactNumber);
         }
-    }, [threads, selectedContact]);
+    }, [threads, selectedContact, pendingRecipient]);
 
     // Grouping by Date & Event
     const groupedByDateAndEvent = useMemo(() => {
@@ -238,6 +293,9 @@ export default function SMSInbox() {
     }, [filteredMessages, events]);
 
     const handleSelectThread = (contactNumber: string) => {
+        if (pendingRecipient) {
+            setSearchParams({});
+        }
         setSelectedContact(contactNumber);
         void markContactAsRead(contactNumber);
     };
@@ -258,6 +316,9 @@ export default function SMSInbox() {
             setReplyText("");
             setInlineReplyText("");
             setActiveInlineReplyId(null);
+            if (pendingRecipient) {
+                setSearchParams({});
+            }
             showToast(`SMS sent successfully to ${targetPhone}`);
         } catch (err) {
             setReplyError(err instanceof Error ? err.message : "Failed to send message.");
@@ -266,7 +327,13 @@ export default function SMSInbox() {
         }
     };
 
-    const activeThread = threads.find((t) => t.contactNumber === selectedContact);
+    const activeThread =
+        threads.find((t) => t.contactNumber === selectedContact) ??
+        (selectedContact ? threads.find((t) => phonesMatch(t.contactNumber, selectedContact)) : undefined);
+    const activeRecipientNumber = activeThread?.contactNumber ?? (pendingRecipient || null);
+    const activeSavedContact = activeRecipientNumber ? findContactByPhone(contacts, activeRecipientNumber) : undefined;
+    const activeDisplayName =
+        activeThread?.contactName ?? (activeRecipientNumber ? resolveContactName(activeRecipientNumber) : undefined);
     const activeThreadMessages = useMemo(() => {
         if (!activeThread) return [];
         return [...activeThread.messages].sort((a, b) => {
@@ -386,7 +453,7 @@ export default function SMSInbox() {
                     <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center text-slate-400">
                         Choose an organization to review its messages.
                     </div>
-                ) : messages.length === 0 ? (
+                ) : messages.length === 0 && !pendingRecipient ? (
                     <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center text-slate-400 text-sm">
                         No text messages found yet. Incoming messages will appear here automatically.
                     </div>
@@ -481,28 +548,41 @@ export default function SMSInbox() {
 
                         {/* Active Conversation Chat Window */}
                         <div className="lg:col-span-8 rounded-2xl border border-slate-800 bg-slate-900 overflow-hidden flex flex-col shadow-xl">
-                            {activeThread ? (
+                            {activeRecipientNumber ? (
                                 <>
                                     {/* Conversation Header */}
-                                    <div className="border-b border-slate-800 p-4 bg-slate-950/70 flex items-center justify-between gap-3">
+                                    <div className="border-b border-slate-800 p-4 bg-slate-950/70 flex flex-wrap items-center justify-between gap-3">
                                         <div className="min-w-0">
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex flex-wrap items-center gap-2">
                                                 <h3 className="font-bold text-white text-sm font-mono truncate">
-                                                    {activeThread.contactName || activeThread.contactNumber}
+                                                    {activeDisplayName || formatPhoneDisplay(activeRecipientNumber)}
                                                 </h3>
-                                                {activeThread.contactName && (
+                                                {activeDisplayName && (
                                                     <span className="text-xs text-slate-400 font-mono">
-                                                        ({activeThread.contactNumber})
+                                                        ({activeRecipientNumber})
                                                     </span>
+                                                )}
+                                                {activeSavedContact?.organization && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setViewContactTarget(activeSavedContact)}
+                                                        className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold text-indigo-300 hover:bg-indigo-500/25 transition cursor-pointer"
+                                                        title="View organization and linked contacts"
+                                                    >
+                                                        <IconBuilding className="h-3 w-3" />
+                                                        {activeSavedContact.organization}
+                                                    </button>
                                                 )}
                                             </div>
                                             <p className="text-[11px] text-slate-400 mt-0.5">
-                                                {activeThreadMessages.length} messages in conversation
+                                                {activeThread
+                                                    ? `${activeThreadMessages.length} messages in conversation`
+                                                    : "New SMS conversation"}
                                             </p>
                                         </div>
 
-                                        <div className="flex items-center gap-2">
-                                            {activeThread.unreadCount > 0 && (
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {activeThread && activeThread.unreadCount > 0 && (
                                                 <button
                                                     type="button"
                                                     onClick={() => void markContactAsRead(activeThread.contactNumber)}
@@ -513,15 +593,40 @@ export default function SMSInbox() {
                                                 </button>
                                             )}
 
+                                            {activeSavedContact ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setViewContactTarget(activeSavedContact)}
+                                                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-300 hover:bg-indigo-500/20 transition cursor-pointer"
+                                                    title="View saved contact info and linked organization"
+                                                >
+                                                    <IconAddressBook className="h-3.5 w-3.5" />
+                                                    Contact Info
+                                                </button>
+                                            ) : isAdminOrOwner ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        setSaveContactTarget({
+                                                            phoneNumber: activeRecipientNumber,
+                                                            fallbackName: activeDisplayName
+                                                        })
+                                                    }
+                                                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
+                                                    title="Save or nickname this number in Contacts"
+                                                >
+                                                    <IconUserPlus className="h-3.5 w-3.5" />
+                                                    Save to Contacts
+                                                </button>
+                                            ) : null}
+
                                             {/* Call Back Button */}
                                             {!isViewer && (
                                                 <button
                                                     type="button"
-                                                    onClick={() =>
-                                                        startCall(activeThread.contactNumber, activeThread.contactName)
-                                                    }
+                                                    onClick={() => startCall(activeRecipientNumber, activeDisplayName)}
                                                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600/20 border border-emerald-500/30 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/30 transition shadow cursor-pointer"
-                                                    title={`Call back ${activeThread.contactNumber} from organization number`}
+                                                    title={`Call ${activeRecipientNumber} from organization number`}
                                                 >
                                                     <IconPhone className="h-3.5 w-3.5" />
                                                     Call
@@ -532,61 +637,74 @@ export default function SMSInbox() {
 
                                     {/* Messages Bubbles Stream */}
                                     <div className="flex-1 overflow-y-auto p-4 space-y-3.5 max-h-115 min-h-80 bg-slate-950/40">
-                                        {activeThreadMessages.map((msg) => {
-                                            const isOutbound = msg.direction !== "inbound";
-                                            const isUnread = isSmsMessageUnread(msg);
-                                            const matchedEvent = findMatchingEvent(events, msg.sentAt || msg.createdAt);
+                                        {activeThreadMessages.length === 0 ? (
+                                            <div className="py-12 text-center text-xs text-slate-400">
+                                                No previous text messages with{" "}
+                                                <span className="font-mono text-slate-200">
+                                                    {formatPhoneDisplay(activeRecipientNumber)}
+                                                </span>
+                                                . Send a message below to start the conversation.
+                                            </div>
+                                        ) : (
+                                            activeThreadMessages.map((msg) => {
+                                                const isOutbound = msg.direction !== "inbound";
+                                                const isUnread = isSmsMessageUnread(msg);
+                                                const matchedEvent = findMatchingEvent(
+                                                    events,
+                                                    msg.sentAt || msg.createdAt
+                                                );
 
-                                            return (
-                                                <div
-                                                    key={msg.sid}
-                                                    className={`flex flex-col ${isOutbound ? "items-end" : "items-start"}`}
-                                                >
-                                                    {/* Event Tag if during scheduled event */}
-                                                    {matchedEvent && (
-                                                        <div className="mb-1 flex items-center gap-1 text-[10px] text-purple-300 font-medium">
-                                                            <IconCalendar className="h-3 w-3" />
-                                                            <span>{matchedEvent.title}</span>
-                                                        </div>
-                                                    )}
-
+                                                return (
                                                     <div
-                                                        className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-sm ${
-                                                            isOutbound
-                                                                ? "bg-blue-600 text-white rounded-br-xs"
-                                                                : isUnread
-                                                                  ? "bg-blue-950/80 text-white rounded-bl-xs border-2 border-blue-500/70 shadow-md shadow-blue-500/10"
-                                                                  : "bg-slate-800 text-slate-100 rounded-bl-xs border border-slate-700/60"
-                                                        }`}
+                                                        key={msg.sid}
+                                                        className={`flex flex-col ${isOutbound ? "items-end" : "items-start"}`}
                                                     >
-                                                        <p className="whitespace-pre-wrap">{msg.body}</p>
-                                                    </div>
+                                                        {/* Event Tag if during scheduled event */}
+                                                        {matchedEvent && (
+                                                            <div className="mb-1 flex items-center gap-1 text-[10px] text-purple-300 font-medium">
+                                                                <IconCalendar className="h-3 w-3" />
+                                                                <span>{matchedEvent.title}</span>
+                                                            </div>
+                                                        )}
 
-                                                    <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400">
-                                                        {isUnread && (
-                                                            <span className="rounded bg-blue-500/20 border border-blue-500/40 px-1.5 py-0.2 text-[9px] font-bold uppercase text-blue-300">
-                                                                Unread
+                                                        <div
+                                                            className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-sm ${
+                                                                isOutbound
+                                                                    ? "bg-blue-600 text-white rounded-br-xs"
+                                                                    : isUnread
+                                                                      ? "bg-blue-950/80 text-white rounded-bl-xs border-2 border-blue-500/70 shadow-md shadow-blue-500/10"
+                                                                      : "bg-slate-800 text-slate-100 rounded-bl-xs border border-slate-700/60"
+                                                            }`}
+                                                        >
+                                                            <p className="whitespace-pre-wrap">{msg.body}</p>
+                                                        </div>
+
+                                                        <div className="mt-1 flex items-center gap-2 text-[10px] text-slate-400">
+                                                            {isUnread && (
+                                                                <span className="rounded bg-blue-500/20 border border-blue-500/40 px-1.5 py-0.2 text-[9px] font-bold uppercase text-blue-300">
+                                                                    Unread
+                                                                </span>
+                                                            )}
+                                                            {isOutbound && msg.via && (
+                                                                <span className="rounded bg-slate-800 border border-slate-700 px-1.5 py-0.2 text-[9px] font-semibold text-slate-300">
+                                                                    {msg.via === "sms-proxy"
+                                                                        ? `SMS Proxy${msg.sentByName ? ` · ${msg.sentByName}` : ""}`
+                                                                        : msg.via === "auto-reply"
+                                                                          ? "Auto-Reply"
+                                                                          : `Web${msg.sentByName ? ` · ${msg.sentByName}` : ""}`}
+                                                                </span>
+                                                            )}
+                                                            <span>
+                                                                {formatHistoryTimestamp(msg.sentAt || msg.createdAt)}
                                                             </span>
-                                                        )}
-                                                        {isOutbound && msg.via && (
-                                                            <span className="rounded bg-slate-800 border border-slate-700 px-1.5 py-0.2 text-[9px] font-semibold text-slate-300">
-                                                                {msg.via === "sms-proxy"
-                                                                    ? `SMS Proxy${msg.sentByName ? ` · ${msg.sentByName}` : ""}`
-                                                                    : msg.via === "auto-reply"
-                                                                      ? "Auto-Reply"
-                                                                      : `Web${msg.sentByName ? ` · ${msg.sentByName}` : ""}`}
+                                                            <span className="capitalize">
+                                                                {msg.status.replaceAll("-", " ")}
                                                             </span>
-                                                        )}
-                                                        <span>
-                                                            {formatHistoryTimestamp(msg.sentAt || msg.createdAt)}
-                                                        </span>
-                                                        <span className="capitalize">
-                                                            {msg.status.replaceAll("-", " ")}
-                                                        </span>
+                                                        </div>
                                                     </div>
-                                                </div>
-                                            );
-                                        })}
+                                                );
+                                            })
+                                        )}
                                         <div ref={threadEndRef} />
                                     </div>
 
@@ -599,7 +717,7 @@ export default function SMSInbox() {
                                         <form
                                             onSubmit={(e) => {
                                                 e.preventDefault();
-                                                handleSendReply(activeThread.contactNumber, replyText);
+                                                handleSendReply(activeRecipientNumber, replyText);
                                             }}
                                             className="border-t border-slate-800 p-3 bg-slate-950/80"
                                         >
@@ -614,7 +732,7 @@ export default function SMSInbox() {
                                                         rows={2}
                                                         value={replyText}
                                                         onChange={(e) => setReplyText(e.target.value)}
-                                                        placeholder={`Type a text reply to ${activeThread.contactNumber}...`}
+                                                        placeholder={`Type a text reply to ${activeRecipientNumber}...`}
                                                         maxLength={1600}
                                                         className="w-full resize-none rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
                                                     />
@@ -735,6 +853,19 @@ export default function SMSInbox() {
                                                                                 ? `${partnerName} (${partnerPhone})`
                                                                                 : partnerPhone}
                                                                         </span>
+                                                                        <ContactActionIcons
+                                                                            phoneNumber={partnerPhone}
+                                                                            fallbackName={partnerName}
+                                                                            eventContext={matchedEvent?.title}
+                                                                            showCall={false}
+                                                                            showMessage={false}
+                                                                            onOpenSaveModal={(prefill) =>
+                                                                                setSaveContactTarget(prefill)
+                                                                            }
+                                                                            onOpenViewModal={(c) =>
+                                                                                setViewContactTarget(c)
+                                                                            }
+                                                                        />
                                                                     </div>
                                                                     <p className="mt-2 text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
                                                                         {msg.body}
@@ -870,6 +1001,29 @@ export default function SMSInbox() {
                 )}
             </main>
             <Footer />
+
+            {/* Contact Save / Quick-View Modals */}
+            {saveContactTarget && (
+                <ContactFormModal
+                    contact={saveContactTarget.contact}
+                    initialPhone={saveContactTarget.phoneNumber}
+                    initialNickname={
+                        !saveContactTarget.contact && saveContactTarget.fallbackName
+                            ? saveContactTarget.fallbackName.replace(/\s*\([^)]*\)\s*$/, "")
+                            : ""
+                    }
+                    onClose={() => setSaveContactTarget(null)}
+                    onSaved={(_id, summary) => showToast(`Saved contact ${summary.displayName}`)}
+                />
+            )}
+
+            {viewContactTarget && (
+                <ContactQuickViewModal
+                    contact={viewContactTarget}
+                    onClose={() => setViewContactTarget(null)}
+                    onEditContact={(c) => setSaveContactTarget({ contact: c, phoneNumber: c.phoneNumber })}
+                />
+            )}
 
             {/* Toast Confirmation */}
             {toastMessage && (

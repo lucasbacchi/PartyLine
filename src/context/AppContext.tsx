@@ -19,6 +19,17 @@ import { logClientAuditEvent } from "../utils/auditClient";
 import type { User } from "firebase/auth";
 import { fetchTwilioTexts, type TwilioTextHistoryItem } from "../twilioHistory";
 import { getApiBaseUrl } from "../utils/apiUrl";
+import {
+    getContactDisplayName,
+    normalizeOrgKey,
+    phonesMatch,
+    type ContactOrganization,
+    type ContactOrganizationInput,
+    type OrgContact,
+    type OrgContactInput
+} from "../utils/contacts";
+
+export type { OrgContact, ContactOrganization, OrgContactInput, ContactOrganizationInput };
 
 export type TenantRole = "owner" | "admin" | "member" | "viewer";
 
@@ -92,8 +103,16 @@ type AppContextType = {
     members: OrgMember[];
     invites: OrgInvite[];
     userInvites: UserInvite[];
+    contacts: OrgContact[];
+    contactOrganizations: ContactOrganization[];
     isLoadingTenants: boolean;
     isLoadingMembers: boolean;
+    isLoadingContacts: boolean;
+    saveContact: (input: OrgContactInput, existingId?: string) => Promise<string>;
+    deleteContact: (contactId: string) => Promise<void>;
+    saveContactOrganization: (input: ContactOrganizationInput, existingId?: string) => Promise<string>;
+    deleteContactOrganization: (orgId: string) => Promise<void>;
+    linkContactsToOrganization: (contactIds: string[], orgId: string) => Promise<void>;
     switchTenant: (tenantId: string) => void;
     createOrganization: (
         name: string,
@@ -184,9 +203,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const [members, setMembers] = useState<OrgMember[]>([]);
     const [invites, setInvites] = useState<OrgInvite[]>([]);
     const [userInvites, setUserInvites] = useState<UserInvite[]>([]);
+    const [contacts, setContacts] = useState<OrgContact[]>([]);
+    const [contactOrganizations, setContactOrganizations] = useState<ContactOrganization[]>([]);
 
     const [isLoadingTenants, setIsLoadingTenants] = useState(true);
     const [isLoadingMembers, setIsLoadingMembers] = useState(false);
+    const [isLoadingContacts, setIsLoadingContacts] = useState(false);
 
     // SMS Inbox & per-user unread tracking state
     const [smsMessages, setSmsMessages] = useState<TwilioTextHistoryItem[]>([]);
@@ -384,6 +406,353 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         return () => unsubscribe();
     }, [currentTenant?.id, currentTenant?.name]);
+
+    // 4b. Listen to live contacts and linked organizations: tenants/{tenantId}/contacts & contactOrganizations
+    useEffect(() => {
+        if (!currentTenant?.id) {
+            setContacts([]);
+            setContactOrganizations([]);
+            setIsLoadingContacts(false);
+            return;
+        }
+
+        setIsLoadingContacts(true);
+        const contactsRef = collection(db, "tenants", currentTenant.id, "contacts");
+        const orgsRef = collection(db, "tenants", currentTenant.id, "contactOrganizations");
+
+        const toIso = (value: unknown): string => {
+            if (
+                value &&
+                typeof value === "object" &&
+                "toDate" in value &&
+                typeof (value as { toDate: () => Date }).toDate === "function"
+            ) {
+                return (value as { toDate: () => Date }).toDate().toISOString();
+            }
+            if (typeof value === "string") return value;
+            return new Date().toISOString();
+        };
+
+        const unsubContacts = onSnapshot(
+            contactsRef,
+            (snapshot) => {
+                const loaded: OrgContact[] = snapshot.docs
+                    .map((d) => {
+                        const data = d.data();
+                        return {
+                            id: d.id,
+                            phoneNumber: String(data.phoneNumber || ""),
+                            nickname: String(data.nickname || ""),
+                            firstName: String(data.firstName || ""),
+                            lastName: String(data.lastName || ""),
+                            email: String(data.email || ""),
+                            organization: String(data.organization || ""),
+                            linkedOrgId:
+                                typeof data.linkedOrgId === "string" && data.linkedOrgId ? data.linkedOrgId : null,
+                            notes: String(data.notes || ""),
+                            createdAt: toIso(data.createdAt),
+                            updatedAt: toIso(data.updatedAt),
+                            createdByUid: typeof data.createdByUid === "string" ? data.createdByUid : null
+                        };
+                    })
+                    .sort((a, b) => getContactDisplayName(a).localeCompare(getContactDisplayName(b)));
+
+                setContacts(loaded);
+                setIsLoadingContacts(false);
+            },
+            (error) => {
+                console.warn("Firestore contacts listener error:", error);
+                setIsLoadingContacts(false);
+            }
+        );
+
+        const unsubOrgs = onSnapshot(
+            orgsRef,
+            (snapshot) => {
+                const loaded: ContactOrganization[] = snapshot.docs
+                    .map((d) => {
+                        const data = d.data();
+                        return {
+                            id: d.id,
+                            name: String(data.name || ""),
+                            notes: String(data.notes || ""),
+                            email: String(data.email || ""),
+                            phone: String(data.phone || ""),
+                            website: String(data.website || ""),
+                            createdAt: toIso(data.createdAt),
+                            updatedAt: toIso(data.updatedAt),
+                            createdByUid: typeof data.createdByUid === "string" ? data.createdByUid : null
+                        };
+                    })
+                    .sort((a, b) => a.name.localeCompare(b.name));
+
+                setContactOrganizations(loaded);
+            },
+            (error) => {
+                console.warn("Firestore contactOrganizations listener error:", error);
+            }
+        );
+
+        return () => {
+            unsubContacts();
+            unsubOrgs();
+        };
+    }, [currentTenant?.id]);
+
+    const requireTenantAdminRole = () => {
+        if (!currentTenant || !user) {
+            throw new Error("You must belong to an active organization.");
+        }
+        if (currentTenant.userRole !== "owner" && currentTenant.userRole !== "admin") {
+            throw new Error("Only organization admins or owners can manage saved contacts.");
+        }
+    };
+
+    const saveContact = async (input: OrgContactInput, existingId?: string): Promise<string> => {
+        requireTenantAdminRole();
+        const tenantId = currentTenant!.id;
+        const normalizedPhone = normalizePhoneNumber(input.phoneNumber);
+        if (!normalizedPhone) {
+            throw new Error("Please enter a valid phone number (for example, (617) 555-0142 or +16175550142).");
+        }
+
+        const duplicate = contacts.find((c) => c.id !== existingId && phonesMatch(c.phoneNumber, normalizedPhone));
+        if (duplicate) {
+            throw new Error(
+                `A contact (${getContactDisplayName(duplicate)}) already exists for ${normalizedPhone}. Edit that contact instead.`
+            );
+        }
+
+        const now = new Date();
+        const batch = writeBatch(db);
+
+        let resolvedOrgId: string | null = input.linkedOrgId ?? null;
+        let resolvedOrgName = (input.organization ?? "").trim().slice(0, 120);
+
+        if (resolvedOrgId) {
+            const matchedOrg = contactOrganizations.find((o) => o.id === resolvedOrgId);
+            if (matchedOrg) {
+                resolvedOrgName = matchedOrg.name;
+            }
+        } else if (resolvedOrgName) {
+            const key = normalizeOrgKey(resolvedOrgName);
+            const existingOrg = contactOrganizations.find((o) => normalizeOrgKey(o.name) === key);
+            if (existingOrg) {
+                resolvedOrgId = existingOrg.id;
+                resolvedOrgName = existingOrg.name;
+            } else {
+                const newOrgRef = doc(collection(db, "tenants", tenantId, "contactOrganizations"));
+                resolvedOrgId = newOrgRef.id;
+                batch.set(newOrgRef, {
+                    name: resolvedOrgName,
+                    notes: "",
+                    email: "",
+                    phone: "",
+                    website: "",
+                    createdAt: now,
+                    updatedAt: now,
+                    createdByUid: user!.uid
+                });
+            }
+        }
+
+        const contactRef = existingId
+            ? doc(db, "tenants", tenantId, "contacts", existingId)
+            : doc(collection(db, "tenants", tenantId, "contacts"));
+
+        const payload = {
+            phoneNumber: normalizedPhone,
+            nickname: (input.nickname ?? "").trim().slice(0, 80),
+            firstName: (input.firstName ?? "").trim().slice(0, 80),
+            lastName: (input.lastName ?? "").trim().slice(0, 80),
+            email: (input.email ?? "").trim().toLowerCase().slice(0, 150),
+            organization: resolvedOrgName,
+            linkedOrgId: resolvedOrgId,
+            notes: (input.notes ?? "").trim().slice(0, 2000),
+            updatedAt: now
+        };
+
+        if (existingId) {
+            batch.set(contactRef, payload, { merge: true });
+        } else {
+            batch.set(contactRef, { ...payload, createdAt: now, createdByUid: user!.uid });
+        }
+
+        await batch.commit();
+
+        const displayName = getContactDisplayName({
+            firstName: payload.firstName,
+            lastName: payload.lastName,
+            nickname: payload.nickname,
+            organization: payload.organization,
+            phoneNumber: payload.phoneNumber
+        });
+
+        void logClientAuditEvent(user, {
+            category: "contact",
+            action: existingId ? "contact.updated" : "contact.created",
+            summary: `${existingId ? "Updated" : "Saved"} contact ${displayName} (${payload.phoneNumber})`,
+            tenantId,
+            tenantName: currentTenant!.name,
+            targetId: contactRef.id,
+            metadata: {
+                phoneNumber: payload.phoneNumber,
+                nickname: payload.nickname || null,
+                organization: payload.organization || null
+            }
+        });
+
+        return contactRef.id;
+    };
+
+    const deleteContact = async (contactId: string): Promise<void> => {
+        requireTenantAdminRole();
+        const tenantId = currentTenant!.id;
+        const target = contacts.find((c) => c.id === contactId);
+        await deleteDoc(doc(db, "tenants", tenantId, "contacts", contactId));
+
+        void logClientAuditEvent(user, {
+            category: "contact",
+            action: "contact.deleted",
+            summary: `Deleted contact ${target ? `${getContactDisplayName(target)} (${target.phoneNumber})` : contactId}`,
+            severity: "warning",
+            tenantId,
+            tenantName: currentTenant!.name,
+            targetId: contactId
+        });
+    };
+
+    const saveContactOrganization = async (input: ContactOrganizationInput, existingId?: string): Promise<string> => {
+        requireTenantAdminRole();
+        const tenantId = currentTenant!.id;
+        const cleanName = input.name.trim().slice(0, 120);
+        if (!cleanName) {
+            throw new Error("Organization name is required.");
+        }
+
+        const key = normalizeOrgKey(cleanName);
+        const duplicate = contactOrganizations.find((o) => o.id !== existingId && normalizeOrgKey(o.name) === key);
+        if (duplicate) {
+            throw new Error(`An organization named "${duplicate.name}" already exists.`);
+        }
+
+        const now = new Date();
+        const batch = writeBatch(db);
+        const orgRef = existingId
+            ? doc(db, "tenants", tenantId, "contactOrganizations", existingId)
+            : doc(collection(db, "tenants", tenantId, "contactOrganizations"));
+
+        const cleanPhone = input.phone?.trim()
+            ? (normalizePhoneNumber(input.phone) ?? input.phone.trim().slice(0, 40))
+            : "";
+
+        const payload = {
+            name: cleanName,
+            notes: (input.notes ?? "").trim().slice(0, 2000),
+            email: (input.email ?? "").trim().toLowerCase().slice(0, 150),
+            phone: cleanPhone,
+            website: (input.website ?? "").trim().slice(0, 250),
+            updatedAt: now
+        };
+
+        if (existingId) {
+            batch.set(orgRef, payload, { merge: true });
+            const oldOrg = contactOrganizations.find((o) => o.id === existingId);
+            const oldKey = oldOrg ? normalizeOrgKey(oldOrg.name) : "";
+            for (const c of contacts) {
+                if (c.linkedOrgId === existingId || (oldKey && normalizeOrgKey(c.organization) === oldKey)) {
+                    batch.set(
+                        doc(db, "tenants", tenantId, "contacts", c.id),
+                        { linkedOrgId: existingId, organization: cleanName, updatedAt: now },
+                        { merge: true }
+                    );
+                }
+            }
+        } else {
+            batch.set(orgRef, { ...payload, createdAt: now, createdByUid: user!.uid });
+            for (const c of contacts) {
+                if (!c.linkedOrgId && c.organization && normalizeOrgKey(c.organization) === key) {
+                    batch.set(
+                        doc(db, "tenants", tenantId, "contacts", c.id),
+                        { linkedOrgId: orgRef.id, organization: cleanName, updatedAt: now },
+                        { merge: true }
+                    );
+                }
+            }
+        }
+
+        await batch.commit();
+
+        void logClientAuditEvent(user, {
+            category: "contact",
+            action: existingId ? "contact.org_updated" : "contact.org_created",
+            summary: `${existingId ? "Updated" : "Created"} linked organization "${cleanName}"`,
+            tenantId,
+            tenantName: currentTenant!.name,
+            targetId: orgRef.id
+        });
+
+        return orgRef.id;
+    };
+
+    const deleteContactOrganization = async (orgId: string): Promise<void> => {
+        requireTenantAdminRole();
+        const tenantId = currentTenant!.id;
+        const org = contactOrganizations.find((o) => o.id === orgId);
+        const now = new Date();
+        const batch = writeBatch(db);
+        batch.delete(doc(db, "tenants", tenantId, "contactOrganizations", orgId));
+
+        for (const c of contacts) {
+            if (c.linkedOrgId === orgId || (org && normalizeOrgKey(c.organization) === normalizeOrgKey(org.name))) {
+                batch.set(
+                    doc(db, "tenants", tenantId, "contacts", c.id),
+                    { linkedOrgId: null, organization: "", updatedAt: now },
+                    { merge: true }
+                );
+            }
+        }
+
+        await batch.commit();
+
+        void logClientAuditEvent(user, {
+            category: "contact",
+            action: "contact.org_deleted",
+            summary: `Removed linked organization "${org?.name || orgId}"`,
+            severity: "warning",
+            tenantId,
+            tenantName: currentTenant!.name,
+            targetId: orgId
+        });
+    };
+
+    const linkContactsToOrganization = async (contactIds: string[], orgId: string): Promise<void> => {
+        requireTenantAdminRole();
+        const tenantId = currentTenant!.id;
+        const org = contactOrganizations.find((o) => o.id === orgId);
+        if (!org) throw new Error("Selected organization was not found.");
+
+        const now = new Date();
+        const batch = writeBatch(db);
+        for (const id of contactIds) {
+            batch.set(
+                doc(db, "tenants", tenantId, "contacts", id),
+                { linkedOrgId: org.id, organization: org.name, updatedAt: now },
+                { merge: true }
+            );
+        }
+        await batch.commit();
+
+        void logClientAuditEvent(user, {
+            category: "contact",
+            action: "contact.org_linked",
+            summary: `Linked ${contactIds.length} contact(s) to "${org.name}"`,
+            tenantId,
+            tenantName: currentTenant!.name,
+            targetId: org.id,
+            metadata: { contactIds }
+        });
+    };
 
     // 5. Switch active tenant
     const switchTenant = (tenantId: string) => {
@@ -1302,8 +1671,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 members,
                 invites,
                 userInvites,
+                contacts,
+                contactOrganizations,
                 isLoadingTenants,
                 isLoadingMembers,
+                isLoadingContacts,
+                saveContact,
+                deleteContact,
+                saveContactOrganization,
+                deleteContactOrganization,
+                linkContactsToOrganization,
                 switchTenant,
                 createOrganization,
                 updateOrgSettings,
