@@ -40,7 +40,9 @@
         "check": "prettier --check .",
         "format": "prettier --write .",
         "lint": "eslint . --max-warnings=0",
-        "update": "npm-check-updates --target semver --upgrade"
+        "update": "npm-check-updates --target semver --upgrade",
+        "deploy": "firebase deploy",
+        "deploy-hosting": "firebase deploy --only hosting"
     },
     "repository": {
         "type": "git",
