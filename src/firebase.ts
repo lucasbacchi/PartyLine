@@ -1,6 +1,12 @@
-import { initializeApp } from "firebase/app";
-import { getToken, initializeAppCheck, ReCaptchaEnterpriseProvider, type AppCheck } from "firebase/app-check";
-import { getAuth } from "firebase/auth";
+import { getApps, initializeApp } from "firebase/app";
+import {
+    CustomProvider,
+    getToken,
+    initializeAppCheck,
+    ReCaptchaEnterpriseProvider,
+    type AppCheck
+} from "firebase/app-check";
+import { browserPopupRedirectResolver, getAuth, inMemoryPersistence, initializeAuth, type Auth } from "firebase/auth";
 import { getFirestore } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 
@@ -15,7 +21,7 @@ const firebaseConfig = {
 };
 
 // Initialize Firebase
-const app = initializeApp(firebaseConfig);
+const app = getApps().find((a) => a.name === "[DEFAULT]") ?? initializeApp(firebaseConfig);
 const appCheckSiteKey = import.meta.env.VITE_FIREBASE_APPCHECK_SITE_KEY;
 const isDevelopment = import.meta.env.DEV;
 
@@ -50,6 +56,52 @@ function getFirebaseAppCheck(): AppCheck {
 export async function getFirebaseAppCheckToken(): Promise<string> {
     const { token } = await getToken(getFirebaseAppCheck());
     return token;
+}
+
+function getAppCheckExpireTimeMillis(token: string): number {
+    try {
+        const parts = token.split(".");
+        if (parts.length === 3) {
+            const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+            if (typeof payload.exp === "number") {
+                return payload.exp * 1000;
+            }
+        }
+    } catch {
+        // Fallback TTL if token payload cannot be decoded
+    }
+    return Date.now() + 30 * 60 * 1000;
+}
+
+export function getSecondaryAuth(): Auth {
+    if (typeof window === "undefined") {
+        throw new Error("Secondary auth is only available in a browser.");
+    }
+    const existing = getApps().find((a) => a.name === "partyline-link-verifier");
+    const secondaryApp = existing ?? initializeApp(firebaseConfig, "partyline-link-verifier");
+
+    if (!existing && appCheck) {
+        const primaryAppCheck = appCheck;
+        initializeAppCheck(secondaryApp, {
+            provider: new CustomProvider({
+                getToken: async () => {
+                    const { token } = await getToken(primaryAppCheck);
+                    return {
+                        token,
+                        expireTimeMillis: getAppCheckExpireTimeMillis(token)
+                    };
+                }
+            }),
+            isTokenAutoRefreshEnabled: true
+        });
+    }
+
+    return existing
+        ? getAuth(secondaryApp)
+        : initializeAuth(secondaryApp, {
+              persistence: inMemoryPersistence,
+              popupRedirectResolver: browserPopupRedirectResolver
+          });
 }
 
 export { auth, db, storage };

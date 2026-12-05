@@ -1,8 +1,14 @@
 import { useState, useEffect } from "react";
-import { Link } from "react-router";
+import { Link, Navigate } from "react-router";
+import { verifyBeforeUpdateEmail } from "firebase/auth";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
+import LinkedAuthMethodsCard from "../components/LinkedAuthMethodsCard";
+import AccountLinkModal from "../components/AccountLinkModal";
 import { useApp, type TenantRole } from "../context/AppContext";
+import { normalizePhoneNumber } from "../utils/phone";
+import { formatFirebaseAuthError } from "../utils/authErrors";
+import { UserProfileConflictError, checkAccountAvailability, type ConflictSummary } from "../utils/userAuthApi";
 import {
     IconBuilding,
     IconCheckCircle,
@@ -32,7 +38,10 @@ export default function AccountPage() {
     const {
         user,
         userProfile,
+        linkedProviders,
+        isAuthLoading,
         updateUserProfile,
+        refreshAuthUser,
         tenants,
         currentTenant,
         switchTenant,
@@ -54,6 +63,12 @@ export default function AccountPage() {
     const [smsNotify, setSmsNotify] = useState(userProfile.notifySmsOnMissedCalls);
     const [enableWebCalls, setEnableWebCalls] = useState(userProfile.enableWebCalls !== false);
     const [isSavingProfile, setIsSavingProfile] = useState(false);
+    const [profileError, setProfileError] = useState<string | null>(null);
+    const [linkConflictModal, setLinkConflictModal] = useState<{
+        title: string;
+        description: string;
+        conflict: ConflictSummary | null;
+    } | null>(null);
 
     useEffect(() => {
         setName(userProfile.displayName || user?.displayName || "");
@@ -108,21 +123,76 @@ export default function AccountPage() {
         setTimeout(() => setToastMessage(null), 3000);
     };
 
-    const handleSaveProfile = async (e: React.SubmitEvent<HTMLFormElement>) => {
+    const handleSaveProfile = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
+        if (!user) return;
+        setProfileError(null);
         setIsSavingProfile(true);
+
         try {
+            const cleanEmail = email.trim().toLowerCase();
+            const rawPhone = phone.trim();
+            let normalizedPhone = "";
+            if (rawPhone) {
+                const parsed = normalizePhoneNumber(rawPhone);
+                if (!parsed) {
+                    setProfileError("Please enter a valid phone number (e.g. (978) 555-0142 or +19785550142).");
+                    return;
+                }
+                normalizedPhone = parsed;
+            }
+
+            const currentAuthEmail = user.email?.trim().toLowerCase() ?? "";
+            let emailVerificationSent = false;
+
+            if (cleanEmail && currentAuthEmail && cleanEmail !== currentAuthEmail) {
+                const availability = await checkAccountAvailability(user, { email: cleanEmail });
+                if (!availability.emailAvailable) {
+                    setLinkConflictModal({
+                        title: "Email Address Already Registered",
+                        description:
+                            "Another PartyLine account already uses this email address. Verify that account below to merge and link both accounts.",
+                        conflict: availability.emailConflict
+                    });
+                    return;
+                }
+                await verifyBeforeUpdateEmail(user, cleanEmail);
+                emailVerificationSent = true;
+            }
+
             await updateUserProfile({
                 displayName: name.trim(),
-                email: email.trim(),
-                phoneNumber: phone.trim(),
+                ...(emailVerificationSent ? {} : { email: cleanEmail }),
+                phoneNumber: normalizedPhone,
                 doNotDisturb: dnd,
                 notifySmsOnMissedCalls: smsNotify,
                 enableWebCalls
             });
-            showToast("Your profile and preferences have been updated.");
-        } catch {
-            showToast("Unable to update profile.");
+
+            if (normalizedPhone) {
+                setPhone(normalizedPhone);
+            }
+
+            if (emailVerificationSent) {
+                showToast(`Verification link sent to ${cleanEmail}. Click it to finalize your email change.`);
+            } else {
+                showToast("Your profile and preferences have been updated.");
+            }
+        } catch (err) {
+            if (err instanceof UserProfileConflictError) {
+                setLinkConflictModal({
+                    title:
+                        err.code === "EMAIL_ALREADY_IN_USE"
+                            ? "Email Address Already Registered"
+                            : "Phone Number Already Registered",
+                    description: err.message,
+                    conflict: err.conflict
+                });
+            } else {
+                const msg = formatFirebaseAuthError(err, "Unable to update profile.");
+                setProfileError(msg);
+                showToast(msg);
+            }
         } finally {
             setIsSavingProfile(false);
         }
@@ -210,6 +280,21 @@ export default function AccountPage() {
             setIsDeletingOrg(false);
         }
     };
+
+    if (isAuthLoading) {
+        return (
+            <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center">
+                <div className="flex flex-col items-center gap-3">
+                    <div className="w-8 h-8 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+                    <p className="text-sm text-slate-400">Loading...</p>
+                </div>
+            </main>
+        );
+    }
+
+    if (!user) {
+        return <Navigate to="/login" replace />;
+    }
 
     const initials = (name || "User")
         .split(" ")
@@ -314,7 +399,6 @@ export default function AccountPage() {
                                         </label>
                                         <input
                                             type="email"
-                                            required
                                             value={email}
                                             onChange={(e) => setEmail(e.target.value)}
                                             placeholder="you@example.com"
@@ -335,10 +419,17 @@ export default function AccountPage() {
                                             type="tel"
                                             value={phone}
                                             onChange={(e) => setPhone(e.target.value)}
-                                            placeholder="+19789972789"
+                                            placeholder="(978) 997-2789 or +19789972789"
                                             className="block w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
                                         />
                                     </div>
+                                    {phone.trim() && !linkedProviders.includes("phone") && !user?.phoneNumber && (
+                                        <p className="mt-1.5 text-[11px] text-amber-300">
+                                            This forwarding number is not verified for SMS sign-in yet. Verify it in{" "}
+                                            <span className="font-semibold">Sign-In Methods</span> below to sign in with
+                                            your phone.
+                                        </p>
+                                    )}
                                     <p className="mt-1 text-[11px] text-slate-400">
                                         When you are on duty for an event, PartyLine rings this personal number without
                                         revealing it to callers. Also used for operational SMS notifications subject to
@@ -420,6 +511,12 @@ export default function AccountPage() {
                                     </label>
                                 </div>
 
+                                {profileError && (
+                                    <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                                        {profileError}
+                                    </div>
+                                )}
+
                                 <div className="pt-3 flex justify-end">
                                     <button
                                         type="submit"
@@ -431,6 +528,13 @@ export default function AccountPage() {
                                 </div>
                             </form>
                         </div>
+
+                        {/* Sign-In Methods & Linked Accounts Card */}
+                        <LinkedAuthMethodsCard
+                            prefillPhone={phone}
+                            onShowToast={showToast}
+                            onConflictFound={(opts) => setLinkConflictModal(opts)}
+                        />
 
                         {/* Organizations List Card */}
                         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
@@ -822,6 +926,26 @@ export default function AccountPage() {
             )}
 
             <Footer />
+
+            {user && linkConflictModal && (
+                <AccountLinkModal
+                    isOpen={true}
+                    title={linkConflictModal.title}
+                    description={linkConflictModal.description}
+                    conflict={linkConflictModal.conflict}
+                    currentUser={user}
+                    preferKeep="auto"
+                    onSuccess={async () => {
+                        setLinkConflictModal(null);
+                        setProfileError(null);
+                        await refreshAuthUser();
+                        showToast("Accounts verified and linked together!");
+                    }}
+                    onCancel={async () => {
+                        setLinkConflictModal(null);
+                    }}
+                />
+            )}
 
             {/* Toast Feedback */}
             {toastMessage && (

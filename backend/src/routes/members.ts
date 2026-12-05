@@ -11,6 +11,7 @@ import {
     ROLE_RANK
 } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
+import { normalizePhoneNumber } from "../utils/phone.js";
 
 const router = Router({ mergeParams: true });
 
@@ -47,7 +48,12 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         }
         const cleanEmail = typeof email === "string" ? email.trim().toLowerCase() : undefined;
         const cleanName = typeof displayName === "string" ? displayName.trim().slice(0, 100) : undefined;
-        const cleanPhone = typeof phoneNumber === "string" ? phoneNumber.trim() : undefined;
+        const rawPhone = typeof phoneNumber === "string" ? phoneNumber.trim() : "";
+        const cleanPhone = rawPhone ? normalizePhoneNumber(rawPhone) : undefined;
+        if (rawPhone && !cleanPhone) {
+            res.status(400).json({ error: "Please enter a valid phone number (e.g. (978) 555-0142 or +19785550142)." });
+            return;
+        }
 
         let targetUid = providedUid;
         let authUser: UserRecord | null = null;
@@ -117,19 +123,28 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
             joinedAt: now
         });
 
-        // 4. Ensure base user document exists
+        // 4. Ensure base user document exists with complete defaults
         const userDocRef = db.collection("users").doc(targetUid);
-        batch.set(
-            userDocRef,
-            {
-                uid: targetUid,
-                displayName: memberData.displayName,
-                email: memberData.email,
-                phoneNumber: memberData.phoneNumber,
-                updatedAt: now
-            },
-            { merge: true }
-        );
+        const existingUserDoc = await userDocRef.get();
+        const existingUserData = existingUserDoc.exists ? existingUserDoc.data()! : {};
+        const userDocPayload: Record<string, unknown> = {
+            uid: targetUid,
+            displayName: memberData.displayName,
+            email: memberData.email,
+            phoneNumber: memberData.phoneNumber,
+            updatedAt: now
+        };
+        if (!existingUserData.createdAt) {
+            userDocPayload.createdAt = authUser?.metadata?.creationTime
+                ? new Date(authUser.metadata.creationTime)
+                : now;
+        }
+        if (existingUserData.doNotDisturb === undefined) userDocPayload.doNotDisturb = false;
+        if (existingUserData.notifySmsOnMissedCalls === undefined) userDocPayload.notifySmsOnMissedCalls = true;
+        if (existingUserData.enableWebCalls === undefined) userDocPayload.enableWebCalls = true;
+        if (existingUserData.webStatus === undefined) userDocPayload.webStatus = "offline";
+
+        batch.set(userDocRef, userDocPayload, { merge: true });
 
         await batch.commit();
 
@@ -217,7 +232,17 @@ router.patch("/:uid", requireTenantAdmin, writeRateLimit, async (req: Request, r
         }
 
         if (typeof phoneNumber === "string") {
-            updates.phoneNumber = phoneNumber.trim();
+            const trimmedPhone = phoneNumber.trim();
+            if (!trimmedPhone) {
+                updates.phoneNumber = "";
+            } else {
+                const normalizedPhone = normalizePhoneNumber(trimmedPhone);
+                if (!normalizedPhone) {
+                    res.status(400).json({ error: "Please enter a valid phone number." });
+                    return;
+                }
+                updates.phoneNumber = normalizedPhone;
+            }
         }
 
         const batch = db.batch();

@@ -1,7 +1,8 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { onAuthStateChanged, signOut as fbSignOut, updateProfile, type User } from "firebase/auth";
-import { doc, onSnapshot, setDoc } from "firebase/firestore";
+import { doc, onSnapshot, updateDoc } from "firebase/firestore";
 import { auth, db } from "../firebase";
+import { patchCurrentUserProfile, reconcileAuthSession } from "../utils/userAuthApi";
 
 export type UserProfile = {
     displayName: string;
@@ -16,9 +17,12 @@ export type UserProfile = {
 type UserContextType = {
     user: User | null;
     userProfile: UserProfile;
+    linkedProviders: string[];
     isAuthLoading: boolean;
     updateUserProfile: (profile: Partial<UserProfile>) => Promise<void>;
     toggleWebCalls: () => Promise<void>;
+    refreshAuthUser: () => Promise<User | null>;
+    setAuthFlowActive: (active: boolean) => void;
     signOut: () => Promise<void>;
 };
 
@@ -34,16 +38,49 @@ const EMPTY_PROFILE: UserProfile = {
 
 const UserContext = createContext<UserContextType | undefined>(undefined);
 
+function getProvidersFromUser(u: User | null): string[] {
+    if (!u) return [];
+    const set = new Set<string>();
+    for (const p of u.providerData) {
+        if (p.providerId) set.add(p.providerId);
+    }
+    if (u.phoneNumber) set.add("phone");
+    return [...set];
+}
+
 export function UserProvider({ children }: { children: React.ReactNode }) {
     const [user, setUser] = useState<User | null>(null);
     const [userProfile, setUserProfile] = useState<UserProfile>(EMPTY_PROFILE);
     const [isAuthLoading, setIsAuthLoading] = useState(true);
+    const [authRevision, setAuthRevision] = useState(0);
+    const authFlowActiveRef = useRef(false);
+    const hasUserDocRef = useRef(false);
+
+    const setAuthFlowActive = useCallback((active: boolean) => {
+        authFlowActiveRef.current = active;
+    }, []);
+
+    const refreshAuthUser = useCallback(async (): Promise<User | null> => {
+        const current = auth.currentUser;
+        if (!current) {
+            setUser(null);
+            setAuthRevision((r) => r + 1);
+            return null;
+        }
+        await current.reload();
+        setUser(auth.currentUser);
+        setAuthRevision((r) => r + 1);
+        return auth.currentUser;
+    }, []);
 
     useEffect(() => {
         let unsubscribeDoc: (() => void) | undefined;
+        let attemptedAutoReconcileUid: string | null = null;
 
         const unsubscribeAuth = onAuthStateChanged(auth, async (nextUser) => {
+            hasUserDocRef.current = false;
             setUser(nextUser);
+            setAuthRevision((r) => r + 1);
             setIsAuthLoading(false);
 
             if (unsubscribeDoc) {
@@ -52,10 +89,9 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
             }
 
             if (nextUser) {
-                // Initialize profile from Auth
                 const initial: UserProfile = {
                     displayName: nextUser.displayName || "",
-                    email: nextUser.email || "",
+                    email: nextUser.email?.toLowerCase() || "",
                     phoneNumber: nextUser.phoneNumber || "",
                     doNotDisturb: false,
                     notifySmsOnMissedCalls: true,
@@ -64,40 +100,35 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
                 };
                 setUserProfile(initial);
 
-                // Listen to live user document in Firestore
                 const userDocRef = doc(db, "users", nextUser.uid);
                 unsubscribeDoc = onSnapshot(
                     userDocRef,
                     (snapshot) => {
-                        if (snapshot.exists()) {
-                            const data = snapshot.data();
+                        const data = snapshot.exists() ? snapshot.data() : null;
+                        const isCompleteDoc = Boolean(data && (data.uid || data.createdAt));
+
+                        if (data && isCompleteDoc) {
+                            hasUserDocRef.current = true;
                             setUserProfile({
                                 displayName: data.displayName || nextUser.displayName || "",
-                                email: data.email || nextUser.email || "",
+                                email: data.email || nextUser.email?.toLowerCase() || "",
                                 phoneNumber: data.phoneNumber || nextUser.phoneNumber || "",
                                 doNotDisturb: data.doNotDisturb === true,
                                 notifySmsOnMissedCalls: data.notifySmsOnMissedCalls !== false,
                                 enableWebCalls: data.enableWebCalls !== false,
                                 webStatus: (data.webStatus as "active" | "idle" | "offline") || "active"
                             });
-                        } else {
-                            // Ensure the user document is created in Firestore
-                            setDoc(
-                                userDocRef,
-                                {
-                                    uid: nextUser.uid,
-                                    displayName: nextUser.displayName || "",
-                                    email: nextUser.email || "",
-                                    phoneNumber: nextUser.phoneNumber || "",
-                                    doNotDisturb: false,
-                                    notifySmsOnMissedCalls: true,
-                                    enableWebCalls: true,
-                                    webStatus: "active",
-                                    webLastActiveAt: new Date(),
-                                    createdAt: new Date()
-                                },
-                                { merge: true }
-                            ).catch((err) => console.warn("Failed to create initial user doc in Firestore:", err));
+                        } else if (!authFlowActiveRef.current && attemptedAutoReconcileUid !== nextUser.uid) {
+                            hasUserDocRef.current = false;
+                            // Never auto-create a duplicate or blank Firestore doc for a phone-only session
+                            const providers = getProvidersFromUser(nextUser);
+                            const isPhoneOnly = providers.length === 1 && providers[0] === "phone";
+                            if (!isPhoneOnly) {
+                                attemptedAutoReconcileUid = nextUser.uid;
+                                reconcileAuthSession(nextUser, { mode: "signin" }).catch((err) =>
+                                    console.warn("Failed to reconcile initial user doc:", err)
+                                );
+                            }
                         }
                     },
                     (error) => {
@@ -124,19 +155,15 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         const uid = user.uid;
 
         const updateFirestoreStatus = (status: "active" | "idle" | "offline") => {
+            if (authFlowActiveRef.current || !hasUserDocRef.current) return;
             currentStatus = status;
             const userDocRef = doc(db, "users", uid);
-            setDoc(
-                userDocRef,
-                {
-                    webStatus: status,
-                    webLastActiveAt: new Date()
-                },
-                { merge: true }
-            ).catch(() => {});
+            updateDoc(userDocRef, {
+                webStatus: status,
+                webLastActiveAt: new Date()
+            }).catch(() => {});
         };
 
-        // Report active presence immediately on mount
         updateFirestoreStatus("active");
 
         const handleUserActivity = () => {
@@ -151,7 +178,6 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
 
         const handleVisibilityChange = () => {
             if (document.visibilityState === "hidden") {
-                // If tab is placed in background, mark idle
                 updateFirestoreStatus("idle");
             } else {
                 lastActiveTime = Date.now();
@@ -165,9 +191,8 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         };
         window.addEventListener("beforeunload", handleBeforeUnload);
 
-        // Heartbeat timer every 45 seconds to refresh presence & catch idle state (> 3 minutes)
         const heartbeatInterval = setInterval(() => {
-            const idleThreshold = 3 * 60 * 1000; // 3 minutes
+            const idleThreshold = 3 * 60 * 1000;
             const isInactive = Date.now() - lastActiveTime > idleThreshold;
             const isHidden = document.visibilityState === "hidden";
 
@@ -192,23 +217,20 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     const updateUserProfile = async (profile: Partial<UserProfile>) => {
         if (!user) throw new Error("Must be signed in to update profile.");
 
-        // 1. Update Firebase Auth if displayName is changing
+        // Enforce backend uniqueness checks, normalization, and member syncing
+        const updated = await patchCurrentUserProfile(user, profile);
+
         if (profile.displayName !== undefined && profile.displayName !== user.displayName) {
-            await updateProfile(user, { displayName: profile.displayName });
+            await updateProfile(user, { displayName: profile.displayName }).catch(() => {});
         }
 
-        // 2. Update Firestore document
-        const userDocRef = doc(db, "users", user.uid);
-        await setDoc(
-            userDocRef,
-            {
-                ...profile,
-                updatedAt: new Date()
-            },
-            { merge: true }
-        );
-
-        setUserProfile((prev) => ({ ...prev, ...profile }));
+        setUserProfile((prev) => ({
+            ...prev,
+            ...profile,
+            displayName: (updated.displayName as string) ?? profile.displayName ?? prev.displayName,
+            email: (updated.email as string) ?? profile.email ?? prev.email,
+            phoneNumber: (updated.phoneNumber as string) ?? profile.phoneNumber ?? prev.phoneNumber
+        }));
     };
 
     const toggleWebCalls = async () => {
@@ -223,16 +245,25 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
         await fbSignOut(auth);
         setUser(null);
         setUserProfile(EMPTY_PROFILE);
+        setAuthRevision((r) => r + 1);
     };
+
+    const linkedProviders = useMemo(() => {
+        void authRevision;
+        return getProvidersFromUser(user);
+    }, [user, authRevision]);
 
     return (
         <UserContext.Provider
             value={{
                 user,
                 userProfile,
+                linkedProviders,
                 isAuthLoading,
                 updateUserProfile,
                 toggleWebCalls,
+                refreshAuthUser,
+                setAuthFlowActive,
                 signOut
             }}
         >

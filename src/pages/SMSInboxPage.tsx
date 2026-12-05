@@ -138,13 +138,6 @@ export default function SMSInbox() {
         return () => unsubscribe();
     }, [currentTenant?.id]);
 
-    // Scroll to bottom of conversation thread when new message or selection changes
-    useEffect(() => {
-        if (selectedContact && threadEndRef.current) {
-            threadEndRef.current.scrollIntoView({ behavior: "smooth" });
-        }
-    }, [selectedContact, messages]);
-
     // Helper: Identify contact name from phone number (matching events or members)
     const resolveContactName = (phone: string): string | undefined => {
         const clean = phone.replace(/\D/g, "");

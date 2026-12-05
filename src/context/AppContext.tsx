@@ -14,6 +14,7 @@ import {
 } from "firebase/firestore";
 import { db, getFirebaseAppCheckToken } from "../firebase";
 import { useUser, type UserProfile } from "./UserContext";
+import { normalizePhoneNumber } from "../utils/phone";
 import type { User } from "firebase/auth";
 import { fetchTwilioTexts, type TwilioTextHistoryItem } from "../twilioHistory";
 
@@ -133,9 +134,12 @@ type AppContextType = {
     // Passthroughs from user context for convenience
     user: User | null;
     userProfile: UserProfile;
+    linkedProviders: string[];
     isAuthLoading: boolean;
     updateUserProfile: (profile: Partial<UserProfile>) => Promise<void>;
     toggleWebCalls: () => Promise<void>;
+    refreshAuthUser: () => Promise<User | null>;
+    setAuthFlowActive: (active: boolean) => void;
     // SMS inbox & per-user unread tracking
     smsMessages: TwilioTextHistoryItem[];
     isLoadingSms: boolean;
@@ -164,7 +168,16 @@ const DEFAULT_SETTINGS: OrgSettings = {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-    const { user, userProfile, isAuthLoading, updateUserProfile, toggleWebCalls } = useUser();
+    const {
+        user,
+        userProfile,
+        linkedProviders,
+        isAuthLoading,
+        updateUserProfile,
+        toggleWebCalls,
+        refreshAuthUser,
+        setAuthFlowActive
+    } = useUser();
 
     const [currentTenant, setCurrentTenant] = useState<TenantInfo | null>(null);
     const [tenants, setTenants] = useState<Array<{ id: string; name: string; role: TenantRole }>>([]);
@@ -409,9 +422,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         const phoneNumbersList: PhoneNumberItem[] = [];
         if (initialPhone?.trim()) {
+            const normalizedOrgPhone = normalizePhoneNumber(initialPhone) ?? initialPhone.trim();
             phoneNumbersList.push({
                 id: `pn-${Date.now()}`,
-                number: initialPhone.trim(),
+                number: normalizedOrgPhone,
                 label: "Main Organization Line",
                 isPrimary: true
             });
@@ -592,11 +606,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const memberUid = `mem-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
         const now = new Date();
 
+        const normalizedPhone = member.phoneNumber?.trim()
+            ? (normalizePhoneNumber(member.phoneNumber) ?? member.phoneNumber.trim())
+            : "";
+
         const memberData = {
             uid: memberUid,
             displayName: member.displayName.trim(),
-            email: member.email.trim(),
-            phoneNumber: member.phoneNumber?.trim() || "",
+            email: member.email.trim().toLowerCase(),
+            phoneNumber: normalizedPhone,
             role: member.role,
             active: true,
             joinedAt: now,
@@ -636,7 +654,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             dataToUpdate.displayName = updates.displayName.trim();
         }
         if (updates.phoneNumber !== undefined) {
-            dataToUpdate.phoneNumber = updates.phoneNumber.trim();
+            const raw = updates.phoneNumber.trim();
+            dataToUpdate.phoneNumber = raw ? (normalizePhoneNumber(raw) ?? raw) : "";
         }
         if (updates.role !== undefined) {
             dataToUpdate.role = updates.role;
@@ -657,10 +676,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (user && uid === user.uid) {
             const userProfileUpdates: Record<string, unknown> = {};
             if (updates.displayName !== undefined) userProfileUpdates.displayName = updates.displayName.trim();
-            if (updates.phoneNumber !== undefined) userProfileUpdates.phoneNumber = updates.phoneNumber.trim();
+            if (updates.phoneNumber !== undefined) userProfileUpdates.phoneNumber = dataToUpdate.phoneNumber;
             if (Object.keys(userProfileUpdates).length > 0) {
                 const userDocRef = doc(db, "users", user.uid);
-                setDoc(userDocRef, userProfileUpdates, { merge: true }).catch(() => {});
+                updateDoc(userDocRef, { ...userProfileUpdates, updatedAt: new Date() }).catch(() => {});
             }
         }
     };
@@ -1201,9 +1220,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 respondToUserInvite,
                 user,
                 userProfile,
+                linkedProviders,
                 isAuthLoading,
                 updateUserProfile,
                 toggleWebCalls,
+                refreshAuthUser,
+                setAuthFlowActive,
                 smsMessages,
                 isLoadingSms,
                 smsError,

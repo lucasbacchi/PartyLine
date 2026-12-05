@@ -8,6 +8,7 @@ import {
     requireTenantOwner
 } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
+import { normalizePhoneNumber } from "../utils/phone.js";
 
 const router = Router();
 
@@ -110,9 +111,10 @@ router.post("/", writeRateLimit, async (req: Request, res: Response) => {
         }
         const phoneNumbersList: TenantPhoneNumber[] = [];
         if (typeof phoneNumber === "string" && phoneNumber.trim()) {
+            const normalizedOrgPhone = normalizePhoneNumber(phoneNumber) ?? phoneNumber.trim();
             phoneNumbersList.push({
                 id: `pn-${Date.now()}`,
-                number: phoneNumber.trim(),
+                number: normalizedOrgPhone,
                 label: "Main Rental Line",
                 isPrimary: true
             });
