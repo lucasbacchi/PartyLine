@@ -1,7 +1,5 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
 import { ContactFormModal, ContactOrganizationModal, ContactQuickViewModal } from "../components/ContactModals";
 import { useApp, type ContactOrganization, type OrgContact } from "../context/AppContext";
 import { useWebRTCCall } from "../context/WebRTCCallContext";
@@ -185,9 +183,7 @@ export default function ContactsPage() {
     };
 
     return (
-        <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
-            <Navbar />
-
+        <>
             <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6">
                 {/* Header */}
                 <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -711,8 +707,6 @@ export default function ContactsPage() {
                 )}
             </main>
 
-            <Footer />
-
             {contactModalProps && (
                 <ContactFormModal
                     contact={contactModalProps.contact}
@@ -745,6 +739,6 @@ export default function ContactsPage() {
                     <span>{toastMessage}</span>
                 </div>
             )}
-        </div>
+        </>
     );
 }

@@ -1,6 +1,4 @@
 import { useMemo, useState, useEffect, type SyntheticEvent } from "react";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
 import { ContactActionIcons, ContactFormModal, ContactQuickViewModal } from "../components/ContactModals";
 import { useApp, type OrgContact, type OrgMember } from "../context/AppContext";
 import { db } from "../firebase";
@@ -377,509 +375,498 @@ export default function EventsPage() {
     }
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-            <Navbar />
-            <main className="flex-1 p-4 sm:p-6">
-                <div className="mx-auto max-w-5xl">
-                    {/* Header */}
-                    <header className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                        <div>
-                            <h1 className="text-2xl font-bold flex items-center gap-2">
-                                <IconCalendar className="h-7 w-7 text-blue-500" />
-                                Events & Rental Schedule
-                            </h1>
-                            <p className="text-xs text-slate-400 mt-0.5">
-                                {currentTenant
-                                    ? `Assigned hosts dynamically receive incoming calls for ${currentTenant.name}.`
-                                    : "Select or register an organization to schedule events."}
-                            </p>
-                        </div>
-                        {currentTenant && currentTenant.userRole !== "viewer" && (
-                            <button
-                                onClick={() => setFormTarget("new")}
-                                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-500 transition shadow-lg shadow-blue-500/20"
-                            >
-                                <IconPlus className="h-4 w-4" />
-                                New Event / Schedule
-                            </button>
-                        )}
-                    </header>
+        <main className="flex-1 p-4 sm:p-6">
+            <div className="mx-auto max-w-5xl">
+                {/* Header */}
+                <header className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                        <h1 className="text-2xl font-bold flex items-center gap-2">
+                            <IconCalendar className="h-7 w-7 text-blue-500" />
+                            Events & Rental Schedule
+                        </h1>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                            {currentTenant
+                                ? `Assigned hosts dynamically receive incoming calls for ${currentTenant.name}.`
+                                : "Select or register an organization to schedule events."}
+                        </p>
+                    </div>
+                    {currentTenant && currentTenant.userRole !== "viewer" && (
+                        <button
+                            onClick={() => setFormTarget("new")}
+                            className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-500 transition shadow-lg shadow-blue-500/20"
+                        >
+                            <IconPlus className="h-4 w-4" />
+                            New Event / Schedule
+                        </button>
+                    )}
+                </header>
 
-                    {!currentTenant ? (
-                        <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center">
-                            <IconBuilding className="mx-auto h-12 w-12 text-slate-600 mb-3" />
-                            <h3 className="text-lg font-semibold text-white">No active organization</h3>
-                            <p className="mt-1 text-xs text-slate-400 max-w-sm mx-auto">
-                                You need to belong to an organization before scheduling rentals and assigning duty
-                                hosts.
-                            </p>
-                            <Link
-                                to="/account"
-                                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition"
-                            >
-                                Create or Join an Organization
-                            </Link>
-                        </div>
-                    ) : (
-                        <>
-                            {/* LIVE PHONE ROUTING STATUS BANNER */}
-                            {liveEvent ? (
-                                <div className="mb-6 rounded-2xl border border-emerald-500/40 bg-linear-to-r from-emerald-950/70 via-slate-900 to-slate-900 p-5 shadow-2xl relative overflow-hidden">
-                                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                                        <div className="flex items-start gap-3.5">
-                                            <div className="relative mt-1">
-                                                <span className="flex h-3.5 w-3.5">
-                                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                                                    <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-500"></span>
+                {!currentTenant ? (
+                    <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center">
+                        <IconBuilding className="mx-auto h-12 w-12 text-slate-600 mb-3" />
+                        <h3 className="text-lg font-semibold text-white">No active organization</h3>
+                        <p className="mt-1 text-xs text-slate-400 max-w-sm mx-auto">
+                            You need to belong to an organization before scheduling rentals and assigning duty hosts.
+                        </p>
+                        <Link
+                            to="/account"
+                            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition"
+                        >
+                            Create or Join an Organization
+                        </Link>
+                    </div>
+                ) : (
+                    <>
+                        {/* LIVE PHONE ROUTING STATUS BANNER */}
+                        {liveEvent ? (
+                            <div className="mb-6 rounded-2xl border border-emerald-500/40 bg-linear-to-r from-emerald-950/70 via-slate-900 to-slate-900 p-5 shadow-2xl relative overflow-hidden">
+                                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                                    <div className="flex items-start gap-3.5">
+                                        <div className="relative mt-1">
+                                            <span className="flex h-3.5 w-3.5">
+                                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                                                <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-emerald-500"></span>
+                                            </span>
+                                        </div>
+                                        <div>
+                                            <div className="flex items-center gap-2">
+                                                <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                                                    Live Phone Routing Active
+                                                </span>
+                                                <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                                                    ON DUTY
                                                 </span>
                                             </div>
-                                            <div>
-                                                <div className="flex items-center gap-2">
-                                                    <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                                                        Live Phone Routing Active
+                                            <h3 className="text-base font-bold text-white mt-1">{liveEvent.title}</h3>
+                                            <p className="text-xs text-slate-300 mt-1">
+                                                Incoming calls to{" "}
+                                                <span className="font-mono font-semibold text-white">
+                                                    {primaryPhoneItem?.number || currentTenant.name}
+                                                </span>{" "}
+                                                are currently routing directly to:
+                                            </p>
+                                            <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs">
+                                                <div className="flex items-center gap-1.5 rounded-xl bg-emerald-950/90 border border-emerald-500/40 px-3 py-1.5 text-emerald-200">
+                                                    <IconPhone className="h-3.5 w-3.5 text-emerald-400" />
+                                                    <span className="font-semibold">Primary:</span>{" "}
+                                                    {liveEvent.primaryName}{" "}
+                                                    <span className="font-mono text-emerald-300">
+                                                        ({liveEvent.primaryPhone})
                                                     </span>
-                                                    <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                                                        ON DUTY
-                                                    </span>
+                                                    {liveEvent.primaryPhone && (
+                                                        <ContactActionIcons
+                                                            phoneNumber={liveEvent.primaryPhone}
+                                                            fallbackName={liveEvent.primaryName}
+                                                            eventContext={liveEvent.title}
+                                                            onOpenSaveModal={(p) => setSaveContactTarget(p)}
+                                                            onOpenViewModal={(c) => setViewContactTarget(c)}
+                                                        />
+                                                    )}
                                                 </div>
-                                                <h3 className="text-base font-bold text-white mt-1">
-                                                    {liveEvent.title}
-                                                </h3>
-                                                <p className="text-xs text-slate-300 mt-1">
-                                                    Incoming calls to{" "}
-                                                    <span className="font-mono font-semibold text-white">
-                                                        {primaryPhoneItem?.number || currentTenant.name}
-                                                    </span>{" "}
-                                                    are currently routing directly to:
-                                                </p>
-                                                <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs">
-                                                    <div className="flex items-center gap-1.5 rounded-xl bg-emerald-950/90 border border-emerald-500/40 px-3 py-1.5 text-emerald-200">
-                                                        <IconPhone className="h-3.5 w-3.5 text-emerald-400" />
-                                                        <span className="font-semibold">Primary:</span>{" "}
-                                                        {liveEvent.primaryName}{" "}
-                                                        <span className="font-mono text-emerald-300">
-                                                            ({liveEvent.primaryPhone})
+                                                {liveEvent.backupName && (
+                                                    <div className="flex items-center gap-1.5 rounded-xl bg-slate-800/90 border border-slate-700 px-3 py-1.5 text-slate-300">
+                                                        <span className="font-semibold text-slate-400">Backup:</span>{" "}
+                                                        {liveEvent.backupName}{" "}
+                                                        <span className="font-mono text-slate-400">
+                                                            ({liveEvent.backupPhone})
                                                         </span>
-                                                        {liveEvent.primaryPhone && (
+                                                        {liveEvent.backupPhone && (
                                                             <ContactActionIcons
-                                                                phoneNumber={liveEvent.primaryPhone}
-                                                                fallbackName={liveEvent.primaryName}
+                                                                phoneNumber={liveEvent.backupPhone}
+                                                                fallbackName={liveEvent.backupName}
                                                                 eventContext={liveEvent.title}
                                                                 onOpenSaveModal={(p) => setSaveContactTarget(p)}
                                                                 onOpenViewModal={(c) => setViewContactTarget(c)}
                                                             />
                                                         )}
                                                     </div>
-                                                    {liveEvent.backupName && (
-                                                        <div className="flex items-center gap-1.5 rounded-xl bg-slate-800/90 border border-slate-700 px-3 py-1.5 text-slate-300">
-                                                            <span className="font-semibold text-slate-400">
-                                                                Backup:
-                                                            </span>{" "}
-                                                            {liveEvent.backupName}{" "}
-                                                            <span className="font-mono text-slate-400">
-                                                                ({liveEvent.backupPhone})
+                                                )}
+                                                {(liveEvent.renterName || liveEvent.renterPhone) && (
+                                                    <div className="flex items-center gap-1.5 rounded-xl bg-blue-950/70 border border-blue-500/30 px-3 py-1.5 text-blue-200">
+                                                        <span className="font-semibold text-blue-300">Renter:</span>{" "}
+                                                        {liveEvent.renterName || liveEvent.renterPhone}
+                                                        {liveEvent.renterPhone && (
+                                                            <ContactActionIcons
+                                                                phoneNumber={liveEvent.renterPhone}
+                                                                fallbackName={liveEvent.renterName}
+                                                                eventContext={liveEvent.title}
+                                                                onOpenSaveModal={(p) => setSaveContactTarget(p)}
+                                                                onOpenViewModal={(c) => setViewContactTarget(c)}
+                                                            />
+                                                        )}
+                                                    </div>
+                                                )}
+                                                {(liveEvent.dayOfContactName || liveEvent.dayOfContactPhone) && (
+                                                    <div className="flex items-center gap-1.5 rounded-xl bg-indigo-950/70 border border-indigo-500/30 px-3 py-1.5 text-indigo-200">
+                                                        <span className="font-semibold text-indigo-300">Day-of:</span>{" "}
+                                                        {liveEvent.dayOfContactName || liveEvent.dayOfContactPhone}
+                                                        {liveEvent.dayOfContactPhone && (
+                                                            <ContactActionIcons
+                                                                phoneNumber={liveEvent.dayOfContactPhone}
+                                                                fallbackName={liveEvent.dayOfContactName}
+                                                                eventContext={liveEvent.title}
+                                                                onOpenSaveModal={(p) => setSaveContactTarget(p)}
+                                                                onOpenViewModal={(c) => setViewContactTarget(c)}
+                                                            />
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-800">
+                                        <span className="text-[11px] text-slate-400">Active shift interval</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setFormTarget(liveEvent)}
+                                            className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition"
+                                        >
+                                            Edit Active Shift
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="mb-6 rounded-2xl border border-slate-800 bg-slate-900/40 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs">
+                                <div className="flex items-center gap-2.5 text-slate-400">
+                                    <span className="h-2 w-2 rounded-full bg-slate-600"></span>
+                                    <span>
+                                        No event is currently live. Incoming calls to{" "}
+                                        <span className="font-mono text-slate-300">
+                                            {primaryPhoneItem?.number || "your line"}
+                                        </span>{" "}
+                                        follow your organization's default fallback settings.
+                                    </span>
+                                </div>
+                                <Link
+                                    to="/org/settings"
+                                    className="text-blue-400 hover:text-blue-300 font-medium shrink-0"
+                                >
+                                    View Fallback Settings →
+                                </Link>
+                            </div>
+                        )}
+
+                        {/* VIEW MODE TOGGLE & FILTERS */}
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
+                            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setViewMode("list")}
+                                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                                        viewMode === "list"
+                                            ? "bg-blue-600 text-white shadow"
+                                            : "text-slate-400 hover:text-white"
+                                    }`}
+                                >
+                                    📋 Master List
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setViewMode("calendar")}
+                                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                                        viewMode === "calendar"
+                                            ? "bg-blue-600 text-white shadow"
+                                            : "text-slate-400 hover:text-white"
+                                    }`}
+                                >
+                                    <IconCalendar className="h-3.5 w-3.5" />
+                                    Calendar View
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setViewMode("agenda")}
+                                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                                        viewMode === "agenda"
+                                            ? "bg-blue-600 text-white shadow"
+                                            : "text-slate-400 hover:text-white"
+                                    }`}
+                                >
+                                    <IconClock className="h-3.5 w-3.5" />
+                                    Upcoming Agenda
+                                </button>
+                            </div>
+
+                            {viewMode === "list" && (
+                                <div className="flex gap-2">
+                                    {(["upcoming", "past", "all"] as Filter[]).map((f) => (
+                                        <button
+                                            key={f}
+                                            onClick={() => setFilter(f)}
+                                            className={`rounded-full border px-3 py-1 text-xs font-semibold capitalize transition ${
+                                                filter === f
+                                                    ? "border-blue-600 bg-blue-600 text-white shadow"
+                                                    : "border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-white"
+                                            }`}
+                                        >
+                                            {f}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {isLoading ? (
+                            <p className="p-12 text-center text-xs text-slate-500">
+                                Loading schedule and calendar from database...
+                            </p>
+                        ) : events.length === 0 ? (
+                            <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center text-xs text-slate-500">
+                                No events found in the database. Click "+ New Event / Schedule" to get started.
+                            </div>
+                        ) : viewMode === "calendar" ? (
+                            /* CALENDAR VIEW */
+                            <EventsCalendarView
+                                events={events}
+                                onSelectEvent={(e) => setFormTarget(e)}
+                                onNewEvent={() => setFormTarget("new")}
+                                onOpenSaveContact={(p) => setSaveContactTarget(p)}
+                                onOpenViewContact={(c) => setViewContactTarget(c)}
+                            />
+                        ) : viewMode === "agenda" ? (
+                            /* AGENDA VIEW */
+                            <EventsAgendaView
+                                events={events}
+                                onSelectEvent={(e) => setFormTarget(e)}
+                                onDeleteEvent={deleteEvent}
+                                onOpenSaveContact={(p) => setSaveContactTarget(p)}
+                                onOpenViewContact={(c) => setViewContactTarget(c)}
+                            />
+                        ) : (
+                            /* MASTER LIST VIEW */
+                            <ul className="space-y-3">
+                                {visible.map((e) => {
+                                    const status = getStatus(e);
+                                    const isLive = isEventCurrentlyActive(e);
+
+                                    return (
+                                        <li
+                                            key={e.id}
+                                            className={`rounded-2xl border bg-slate-900/80 p-5 transition ${
+                                                isLive
+                                                    ? "border-emerald-500/60 shadow-lg shadow-emerald-500/10 ring-1 ring-emerald-500/30"
+                                                    : "border-slate-800 hover:border-slate-700"
+                                            }`}
+                                        >
+                                            <div className="flex items-start justify-between gap-2">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <h2 className="text-lg font-semibold text-white">{e.title}</h2>
+                                                    {isLive && (
+                                                        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-emerald-500/20 px-2.5 py-0.5 text-xs font-bold text-emerald-300 animate-pulse">
+                                                            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                                                            LIVE NOW
+                                                        </span>
+                                                    )}
+                                                    {e.recurrence && e.recurrence !== "none" && (
+                                                        <span className="inline-flex items-center gap-1 rounded-full border border-purple-500/30 bg-purple-500/10 px-2.5 py-0.5 text-xs font-semibold text-purple-300">
+                                                            <IconRepeat className="h-3 w-3" />
+                                                            {e.recurrence === "daily"
+                                                                ? "Daily"
+                                                                : e.recurrence === "weekdays"
+                                                                  ? "Mon–Fri"
+                                                                  : "Weekly"}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                                <span
+                                                    className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase ${statusStyle[status]}`}
+                                                >
+                                                    {status}
+                                                </span>
+                                            </div>
+
+                                            <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-300">
+                                                <IconClock className="h-3.5 w-3.5 text-slate-400" />
+                                                {formatScheduleDescription(e)}
+                                            </p>
+
+                                            {(e.renterName || e.renterPhone) && (
+                                                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                                                    <span>
+                                                        Renter:{" "}
+                                                        <span className="text-slate-200 font-medium">
+                                                            {e.renterName || "Unnamed"}
+                                                        </span>
+                                                        {e.renterPhone && (
+                                                            <span className="font-mono">
+                                                                {" "}
+                                                                · {formatPhoneDisplay(e.renterPhone)}
                                                             </span>
-                                                            {liveEvent.backupPhone && (
-                                                                <ContactActionIcons
-                                                                    phoneNumber={liveEvent.backupPhone}
-                                                                    fallbackName={liveEvent.backupName}
-                                                                    eventContext={liveEvent.title}
-                                                                    onOpenSaveModal={(p) => setSaveContactTarget(p)}
-                                                                    onOpenViewModal={(c) => setViewContactTarget(c)}
-                                                                />
-                                                            )}
-                                                        </div>
+                                                        )}
+                                                    </span>
+                                                    {(() => {
+                                                        const saved = e.renterContactId
+                                                            ? contacts.find((c) => c.id === e.renterContactId)
+                                                            : findContactByPhone(contacts, e.renterPhone);
+                                                        return saved?.organization ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setViewContactTarget(saved)}
+                                                                className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/20"
+                                                            >
+                                                                {saved.organization}
+                                                            </button>
+                                                        ) : null;
+                                                    })()}
+                                                    {e.renterPhone && (
+                                                        <ContactActionIcons
+                                                            phoneNumber={e.renterPhone}
+                                                            fallbackName={e.renterName}
+                                                            eventContext={e.title}
+                                                            onOpenSaveModal={(p) => setSaveContactTarget(p)}
+                                                            onOpenViewModal={(c) => setViewContactTarget(c)}
+                                                        />
                                                     )}
-                                                    {(liveEvent.renterName || liveEvent.renterPhone) && (
-                                                        <div className="flex items-center gap-1.5 rounded-xl bg-blue-950/70 border border-blue-500/30 px-3 py-1.5 text-blue-200">
-                                                            <span className="font-semibold text-blue-300">Renter:</span>{" "}
-                                                            {liveEvent.renterName || liveEvent.renterPhone}
-                                                            {liveEvent.renterPhone && (
-                                                                <ContactActionIcons
-                                                                    phoneNumber={liveEvent.renterPhone}
-                                                                    fallbackName={liveEvent.renterName}
-                                                                    eventContext={liveEvent.title}
-                                                                    onOpenSaveModal={(p) => setSaveContactTarget(p)}
-                                                                    onOpenViewModal={(c) => setViewContactTarget(c)}
-                                                                />
-                                                            )}
-                                                        </div>
+                                                </div>
+                                            )}
+
+                                            {(e.dayOfContactName || e.dayOfContactPhone) && (
+                                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                                                    <span>
+                                                        Day-of Contact:{" "}
+                                                        <span className="text-slate-200 font-medium">
+                                                            {e.dayOfContactName || "Unnamed"}
+                                                        </span>
+                                                        {e.dayOfContactPhone && (
+                                                            <span className="font-mono">
+                                                                {" "}
+                                                                · {formatPhoneDisplay(e.dayOfContactPhone)}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                    {(() => {
+                                                        const saved = e.dayOfContactId
+                                                            ? contacts.find((c) => c.id === e.dayOfContactId)
+                                                            : findContactByPhone(contacts, e.dayOfContactPhone);
+                                                        return saved?.organization ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setViewContactTarget(saved)}
+                                                                className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/20"
+                                                            >
+                                                                {saved.organization}
+                                                            </button>
+                                                        ) : null;
+                                                    })()}
+                                                    {e.dayOfContactPhone && (
+                                                        <ContactActionIcons
+                                                            phoneNumber={e.dayOfContactPhone}
+                                                            fallbackName={e.dayOfContactName}
+                                                            eventContext={e.title}
+                                                            onOpenSaveModal={(p) => setSaveContactTarget(p)}
+                                                            onOpenViewModal={(c) => setViewContactTarget(c)}
+                                                        />
                                                     )}
-                                                    {(liveEvent.dayOfContactName || liveEvent.dayOfContactPhone) && (
-                                                        <div className="flex items-center gap-1.5 rounded-xl bg-indigo-950/70 border border-indigo-500/30 px-3 py-1.5 text-indigo-200">
-                                                            <span className="font-semibold text-indigo-300">
-                                                                Day-of:
-                                                            </span>{" "}
-                                                            {liveEvent.dayOfContactName || liveEvent.dayOfContactPhone}
-                                                            {liveEvent.dayOfContactPhone && (
-                                                                <ContactActionIcons
-                                                                    phoneNumber={liveEvent.dayOfContactPhone}
-                                                                    fallbackName={liveEvent.dayOfContactName}
-                                                                    eventContext={liveEvent.title}
-                                                                    onOpenSaveModal={(p) => setSaveContactTarget(p)}
-                                                                    onOpenViewModal={(c) => setViewContactTarget(c)}
-                                                                />
-                                                            )}
-                                                        </div>
+                                                </div>
+                                            )}
+
+                                            <div className="mt-4 grid gap-2 rounded-xl border border-slate-800/60 bg-slate-950/60 p-3 text-xs sm:grid-cols-2">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span>
+                                                        <span className="font-semibold text-slate-200">
+                                                            Primary Host:
+                                                        </span>{" "}
+                                                        {e.primaryName}
+                                                        {e.primaryPhone && (
+                                                            <span className="font-mono text-slate-400">
+                                                                {" "}
+                                                                · {e.primaryPhone}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                    {e.primaryPhone && (
+                                                        <ContactActionIcons
+                                                            phoneNumber={e.primaryPhone}
+                                                            fallbackName={e.primaryName}
+                                                            eventContext={e.title}
+                                                            onOpenSaveModal={(p) => setSaveContactTarget(p)}
+                                                            onOpenViewModal={(c) => setViewContactTarget(c)}
+                                                        />
+                                                    )}
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span>
+                                                        <span className="font-semibold text-slate-200">
+                                                            Backup Host:
+                                                        </span>{" "}
+                                                        {e.backupName || "None"}
+                                                        {e.backupPhone && (
+                                                            <span className="font-mono text-slate-400">
+                                                                {" "}
+                                                                · {e.backupPhone}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                    {e.backupPhone && (
+                                                        <ContactActionIcons
+                                                            phoneNumber={e.backupPhone}
+                                                            fallbackName={e.backupName}
+                                                            eventContext={e.title}
+                                                            onOpenSaveModal={(p) => setSaveContactTarget(p)}
+                                                            onOpenViewModal={(c) => setViewContactTarget(c)}
+                                                        />
                                                     )}
                                                 </div>
                                             </div>
-                                        </div>
 
-                                        <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-800">
-                                            <span className="text-[11px] text-slate-400">Active shift interval</span>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormTarget(liveEvent)}
-                                                className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 transition"
-                                            >
-                                                Edit Active Shift
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            ) : (
-                                <div className="mb-6 rounded-2xl border border-slate-800 bg-slate-900/40 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs">
-                                    <div className="flex items-center gap-2.5 text-slate-400">
-                                        <span className="h-2 w-2 rounded-full bg-slate-600"></span>
-                                        <span>
-                                            No event is currently live. Incoming calls to{" "}
-                                            <span className="font-mono text-slate-300">
-                                                {primaryPhoneItem?.number || "your line"}
-                                            </span>{" "}
-                                            follow your organization's default fallback settings.
-                                        </span>
-                                    </div>
-                                    <Link
-                                        to="/org/settings"
-                                        className="text-blue-400 hover:text-blue-300 font-medium shrink-0"
-                                    >
-                                        View Fallback Settings →
-                                    </Link>
-                                </div>
-                            )}
-
-                            {/* VIEW MODE TOGGLE & FILTERS */}
-                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
-                                <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-1">
-                                    <button
-                                        type="button"
-                                        onClick={() => setViewMode("list")}
-                                        className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                                            viewMode === "list"
-                                                ? "bg-blue-600 text-white shadow"
-                                                : "text-slate-400 hover:text-white"
-                                        }`}
-                                    >
-                                        📋 Master List
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setViewMode("calendar")}
-                                        className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                                            viewMode === "calendar"
-                                                ? "bg-blue-600 text-white shadow"
-                                                : "text-slate-400 hover:text-white"
-                                        }`}
-                                    >
-                                        <IconCalendar className="h-3.5 w-3.5" />
-                                        Calendar View
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setViewMode("agenda")}
-                                        className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                                            viewMode === "agenda"
-                                                ? "bg-blue-600 text-white shadow"
-                                                : "text-slate-400 hover:text-white"
-                                        }`}
-                                    >
-                                        <IconClock className="h-3.5 w-3.5" />
-                                        Upcoming Agenda
-                                    </button>
-                                </div>
-
-                                {viewMode === "list" && (
-                                    <div className="flex gap-2">
-                                        {(["upcoming", "past", "all"] as Filter[]).map((f) => (
-                                            <button
-                                                key={f}
-                                                onClick={() => setFilter(f)}
-                                                className={`rounded-full border px-3 py-1 text-xs font-semibold capitalize transition ${
-                                                    filter === f
-                                                        ? "border-blue-600 bg-blue-600 text-white shadow"
-                                                        : "border-slate-800 text-slate-400 hover:bg-slate-900 hover:text-white"
-                                                }`}
-                                            >
-                                                {f}
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-
-                            {isLoading ? (
-                                <p className="p-12 text-center text-xs text-slate-500">
-                                    Loading schedule and calendar from database...
-                                </p>
-                            ) : events.length === 0 ? (
-                                <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center text-xs text-slate-500">
-                                    No events found in the database. Click "+ New Event / Schedule" to get started.
-                                </div>
-                            ) : viewMode === "calendar" ? (
-                                /* CALENDAR VIEW */
-                                <EventsCalendarView
-                                    events={events}
-                                    onSelectEvent={(e) => setFormTarget(e)}
-                                    onNewEvent={() => setFormTarget("new")}
-                                    onOpenSaveContact={(p) => setSaveContactTarget(p)}
-                                    onOpenViewContact={(c) => setViewContactTarget(c)}
-                                />
-                            ) : viewMode === "agenda" ? (
-                                /* AGENDA VIEW */
-                                <EventsAgendaView
-                                    events={events}
-                                    onSelectEvent={(e) => setFormTarget(e)}
-                                    onDeleteEvent={deleteEvent}
-                                    onOpenSaveContact={(p) => setSaveContactTarget(p)}
-                                    onOpenViewContact={(c) => setViewContactTarget(c)}
-                                />
-                            ) : (
-                                /* MASTER LIST VIEW */
-                                <ul className="space-y-3">
-                                    {visible.map((e) => {
-                                        const status = getStatus(e);
-                                        const isLive = isEventCurrentlyActive(e);
-
-                                        return (
-                                            <li
-                                                key={e.id}
-                                                className={`rounded-2xl border bg-slate-900/80 p-5 transition ${
-                                                    isLive
-                                                        ? "border-emerald-500/60 shadow-lg shadow-emerald-500/10 ring-1 ring-emerald-500/30"
-                                                        : "border-slate-800 hover:border-slate-700"
-                                                }`}
-                                            >
-                                                <div className="flex items-start justify-between gap-2">
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <h2 className="text-lg font-semibold text-white">{e.title}</h2>
-                                                        {isLive && (
-                                                            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-emerald-500/20 px-2.5 py-0.5 text-xs font-bold text-emerald-300 animate-pulse">
-                                                                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                                                                LIVE NOW
-                                                            </span>
-                                                        )}
-                                                        {e.recurrence && e.recurrence !== "none" && (
-                                                            <span className="inline-flex items-center gap-1 rounded-full border border-purple-500/30 bg-purple-500/10 px-2.5 py-0.5 text-xs font-semibold text-purple-300">
-                                                                <IconRepeat className="h-3 w-3" />
-                                                                {e.recurrence === "daily"
-                                                                    ? "Daily"
-                                                                    : e.recurrence === "weekdays"
-                                                                      ? "Mon–Fri"
-                                                                      : "Weekly"}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                    <span
-                                                        className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold uppercase ${statusStyle[status]}`}
-                                                    >
-                                                        {status}
-                                                    </span>
-                                                </div>
-
-                                                <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-300">
-                                                    <IconClock className="h-3.5 w-3.5 text-slate-400" />
-                                                    {formatScheduleDescription(e)}
-                                                </p>
-
-                                                {(e.renterName || e.renterPhone) && (
-                                                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                                                        <span>
-                                                            Renter:{" "}
-                                                            <span className="text-slate-200 font-medium">
-                                                                {e.renterName || "Unnamed"}
-                                                            </span>
-                                                            {e.renterPhone && (
-                                                                <span className="font-mono">
-                                                                    {" "}
-                                                                    · {formatPhoneDisplay(e.renterPhone)}
-                                                                </span>
-                                                            )}
-                                                        </span>
-                                                        {(() => {
-                                                            const saved = e.renterContactId
-                                                                ? contacts.find((c) => c.id === e.renterContactId)
-                                                                : findContactByPhone(contacts, e.renterPhone);
-                                                            return saved?.organization ? (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setViewContactTarget(saved)}
-                                                                    className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/20"
-                                                                >
-                                                                    {saved.organization}
-                                                                </button>
-                                                            ) : null;
-                                                        })()}
-                                                        {e.renterPhone && (
-                                                            <ContactActionIcons
-                                                                phoneNumber={e.renterPhone}
-                                                                fallbackName={e.renterName}
-                                                                eventContext={e.title}
-                                                                onOpenSaveModal={(p) => setSaveContactTarget(p)}
-                                                                onOpenViewModal={(c) => setViewContactTarget(c)}
-                                                            />
-                                                        )}
-                                                    </div>
-                                                )}
-
-                                                {(e.dayOfContactName || e.dayOfContactPhone) && (
-                                                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                                                        <span>
-                                                            Day-of Contact:{" "}
-                                                            <span className="text-slate-200 font-medium">
-                                                                {e.dayOfContactName || "Unnamed"}
-                                                            </span>
-                                                            {e.dayOfContactPhone && (
-                                                                <span className="font-mono">
-                                                                    {" "}
-                                                                    · {formatPhoneDisplay(e.dayOfContactPhone)}
-                                                                </span>
-                                                            )}
-                                                        </span>
-                                                        {(() => {
-                                                            const saved = e.dayOfContactId
-                                                                ? contacts.find((c) => c.id === e.dayOfContactId)
-                                                                : findContactByPhone(contacts, e.dayOfContactPhone);
-                                                            return saved?.organization ? (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => setViewContactTarget(saved)}
-                                                                    className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/20"
-                                                                >
-                                                                    {saved.organization}
-                                                                </button>
-                                                            ) : null;
-                                                        })()}
-                                                        {e.dayOfContactPhone && (
-                                                            <ContactActionIcons
-                                                                phoneNumber={e.dayOfContactPhone}
-                                                                fallbackName={e.dayOfContactName}
-                                                                eventContext={e.title}
-                                                                onOpenSaveModal={(p) => setSaveContactTarget(p)}
-                                                                onOpenViewModal={(c) => setViewContactTarget(c)}
-                                                            />
-                                                        )}
-                                                    </div>
-                                                )}
-
-                                                <div className="mt-4 grid gap-2 rounded-xl border border-slate-800/60 bg-slate-950/60 p-3 text-xs sm:grid-cols-2">
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <span>
-                                                            <span className="font-semibold text-slate-200">
-                                                                Primary Host:
-                                                            </span>{" "}
-                                                            {e.primaryName}
-                                                            {e.primaryPhone && (
-                                                                <span className="font-mono text-slate-400">
-                                                                    {" "}
-                                                                    · {e.primaryPhone}
-                                                                </span>
-                                                            )}
-                                                        </span>
-                                                        {e.primaryPhone && (
-                                                            <ContactActionIcons
-                                                                phoneNumber={e.primaryPhone}
-                                                                fallbackName={e.primaryName}
-                                                                eventContext={e.title}
-                                                                onOpenSaveModal={(p) => setSaveContactTarget(p)}
-                                                                onOpenViewModal={(c) => setViewContactTarget(c)}
-                                                            />
-                                                        )}
-                                                    </div>
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <span>
-                                                            <span className="font-semibold text-slate-200">
-                                                                Backup Host:
-                                                            </span>{" "}
-                                                            {e.backupName || "None"}
-                                                            {e.backupPhone && (
-                                                                <span className="font-mono text-slate-400">
-                                                                    {" "}
-                                                                    · {e.backupPhone}
-                                                                </span>
-                                                            )}
-                                                        </span>
-                                                        {e.backupPhone && (
-                                                            <ContactActionIcons
-                                                                phoneNumber={e.backupPhone}
-                                                                fallbackName={e.backupName}
-                                                                eventContext={e.title}
-                                                                onOpenSaveModal={(p) => setSaveContactTarget(p)}
-                                                                onOpenViewModal={(c) => setViewContactTarget(c)}
-                                                            />
-                                                        )}
-                                                    </div>
-                                                </div>
-
-                                                <div className="mt-4 flex justify-end gap-3 text-xs">
-                                                    <button
-                                                        onClick={() => setFormTarget(e)}
-                                                        className="font-semibold text-blue-400 hover:text-blue-300"
-                                                    >
-                                                        Edit
-                                                    </button>
-                                                    <button
-                                                        onClick={() => deleteEvent(e.id)}
-                                                        className="font-semibold text-red-400 hover:text-red-300"
-                                                    >
-                                                        Delete
-                                                    </button>
-                                                </div>
-                                            </li>
-                                        );
-                                    })}
-                                </ul>
-                            )}
-                        </>
-                    )}
-                </div>
-
-                {formTarget && (
-                    <EventForm
-                        event={formTarget === "new" ? null : formTarget}
-                        otherEvents={events.filter((e) => formTarget === "new" || e.id !== formTarget.id)}
-                        members={members}
-                        contacts={contacts}
-                        canCreateContact={isAdminOrOwner}
-                        onSave={saveEvent}
-                        onDelete={deleteEvent}
-                        onClose={() => setFormTarget(null)}
-                    />
+                                            <div className="mt-4 flex justify-end gap-3 text-xs">
+                                                <button
+                                                    onClick={() => setFormTarget(e)}
+                                                    className="font-semibold text-blue-400 hover:text-blue-300"
+                                                >
+                                                    Edit
+                                                </button>
+                                                <button
+                                                    onClick={() => deleteEvent(e.id)}
+                                                    className="font-semibold text-red-400 hover:text-red-300"
+                                                >
+                                                    Delete
+                                                </button>
+                                            </div>
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        )}
+                    </>
                 )}
+            </div>
 
-                {saveContactTarget && (
-                    <ContactFormModal
-                        contact={saveContactTarget.contact}
-                        initialPhone={saveContactTarget.phoneNumber}
-                        initialNickname={
-                            !saveContactTarget.contact && saveContactTarget.fallbackName
-                                ? saveContactTarget.fallbackName
-                                : ""
-                        }
-                        onClose={() => setSaveContactTarget(null)}
-                    />
-                )}
+            {formTarget && (
+                <EventForm
+                    event={formTarget === "new" ? null : formTarget}
+                    otherEvents={events.filter((e) => formTarget === "new" || e.id !== formTarget.id)}
+                    members={members}
+                    contacts={contacts}
+                    canCreateContact={isAdminOrOwner}
+                    onSave={saveEvent}
+                    onDelete={deleteEvent}
+                    onClose={() => setFormTarget(null)}
+                />
+            )}
 
-                {viewContactTarget && (
-                    <ContactQuickViewModal
-                        contact={viewContactTarget}
-                        onClose={() => setViewContactTarget(null)}
-                        onEditContact={(c) => setSaveContactTarget({ contact: c, phoneNumber: c.phoneNumber })}
-                    />
-                )}
-            </main>
-            <Footer />
-        </div>
+            {saveContactTarget && (
+                <ContactFormModal
+                    contact={saveContactTarget.contact}
+                    initialPhone={saveContactTarget.phoneNumber}
+                    initialNickname={
+                        !saveContactTarget.contact && saveContactTarget.fallbackName
+                            ? saveContactTarget.fallbackName
+                            : ""
+                    }
+                    onClose={() => setSaveContactTarget(null)}
+                />
+            )}
+
+            {viewContactTarget && (
+                <ContactQuickViewModal
+                    contact={viewContactTarget}
+                    onClose={() => setViewContactTarget(null)}
+                    onEditContact={(c) => setSaveContactTarget({ contact: c, phoneNumber: c.phoneNumber })}
+                />
+            )}
+        </main>
     );
 }
 

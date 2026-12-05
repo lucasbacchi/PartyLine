@@ -1,8 +1,6 @@
 import { useState, useEffect } from "react";
 import { Link, Navigate } from "react-router";
 import { verifyBeforeUpdateEmail } from "firebase/auth";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
 import LinkedAuthMethodsCard from "../components/LinkedAuthMethodsCard";
 import AccountLinkModal from "../components/AccountLinkModal";
 import { useApp, type TenantRole } from "../context/AppContext";
@@ -304,9 +302,7 @@ export default function AccountPage() {
         .slice(0, 2);
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-            <Navbar />
-
+        <>
             {/* Profile Header */}
             <div className="border-b border-slate-800 bg-slate-900/40">
                 <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
@@ -925,8 +921,6 @@ export default function AccountPage() {
                 </div>
             )}
 
-            <Footer />
-
             {user && linkConflictModal && (
                 <AccountLinkModal
                     isOpen={true}
@@ -954,6 +948,6 @@ export default function AccountPage() {
                     <span>{toastMessage}</span>
                 </div>
             )}
-        </div>
+        </>
     );
 }

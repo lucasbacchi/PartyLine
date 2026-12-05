@@ -1,7 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
 import { useNavigate } from "react-router";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
 import { ContactActionIcons, ContactFormModal, ContactQuickViewModal } from "../components/ContactModals";
 import { useApp, type OrgContact } from "../context/AppContext";
 import { useWebRTCCall } from "../context/WebRTCCallContext";
@@ -326,8 +324,7 @@ export default function CallHistoryPage() {
     }, [activeCallerThread]);
 
     return (
-        <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
-            <Navbar />
+        <>
             <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 flex flex-col">
                 {/* Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
@@ -957,7 +954,6 @@ export default function CallHistoryPage() {
                     </div>
                 )}
             </main>
-            <Footer />
 
             {/* Contact Save / Quick-View Modals */}
             {saveContactTarget && (
@@ -989,6 +985,6 @@ export default function CallHistoryPage() {
                     <span>{toastMessage}</span>
                 </div>
             )}
-        </div>
+        </>
     );
 }

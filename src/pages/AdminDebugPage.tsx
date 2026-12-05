@@ -1,9 +1,8 @@
-import { onAuthStateChanged, type User } from "firebase/auth";
-import { useEffect, useState } from "react";
+import type { User } from "firebase/auth";
+import { useState } from "react";
 import { Link } from "react-router";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
-import { auth, getFirebaseAppCheckToken } from "../firebase";
+import { getFirebaseAppCheckToken } from "../firebase";
+import { useAdminUser } from "../layouts/AdminLayout";
 import { getApiBaseUrl } from "../utils/apiUrl";
 import { IconShield, IconPhone } from "../components/Icons";
 
@@ -34,27 +33,12 @@ async function adminRequest(user: User, path: string, init?: RequestInit): Promi
 }
 
 export default function AdminDebugPage() {
-    const [user, setUser] = useState<User | null>(null);
-    const [isAdmin, setIsAdmin] = useState(false);
+    const user = useAdminUser();
     const [status, setStatus] = useState<StatusResponse | null>(null);
     const [form, setForm] = useState({ to: "", from: "+19789972789", body: "", message: "" });
     const [result, setResult] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [isBusy, setIsBusy] = useState(false);
-
-    useEffect(
-        () =>
-            onAuthStateChanged(auth, async (nextUser) => {
-                setUser(nextUser);
-                if (nextUser) {
-                    const token = await nextUser.getIdTokenResult();
-                    setIsAdmin(token.claims.admin === true);
-                } else {
-                    setIsAdmin(false);
-                }
-            }),
-        []
-    );
 
     async function loadStatus() {
         if (!user) return;
@@ -122,52 +106,8 @@ export default function AdminDebugPage() {
     const inputClasses =
         "mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none";
 
-    if (!user)
-        return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-                <Navbar />
-                <main className="mx-auto max-w-3xl p-8 flex-1 flex flex-col items-center justify-center text-center">
-                    <h1 className="text-3xl font-bold">Admin Debug</h1>
-                    <p className="mt-2 text-slate-400">Please sign in with an administrator account to continue.</p>
-                    <Link
-                        to="/login"
-                        className="mt-4 rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-500 transition cursor-pointer"
-                    >
-                        Sign in
-                    </Link>
-                </main>
-                <Footer />
-            </div>
-        );
-
-    if (!isAdmin)
-        return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between">
-                <Navbar />
-                <main className="mx-auto max-w-3xl p-8 flex-1 flex flex-col items-center justify-center text-center">
-                    <div className="grid h-12 w-12 place-items-center rounded-2xl bg-red-500/10 text-red-400 border border-red-500/20 mb-3">
-                        <IconShield className="h-6 w-6" />
-                    </div>
-                    <h1 className="text-2xl font-bold">Access Restricted</h1>
-                    <p className="mt-2 text-sm text-slate-400">
-                        Global administrator access is required to view low-level system health and Twilio diagnostic
-                        tools.
-                    </p>
-                    <Link
-                        to="/events"
-                        className="mt-4 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition cursor-pointer"
-                    >
-                        Back to Events
-                    </Link>
-                </main>
-                <Footer />
-            </div>
-        );
-
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between">
-            <Navbar />
-
+        <>
             {/* Header */}
             <div className="border-b border-slate-800 bg-slate-900/40">
                 <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -340,7 +280,6 @@ export default function AdminDebugPage() {
                     )}
                 </section>
             </main>
-            <Footer />
-        </div>
+        </>
     );
 }

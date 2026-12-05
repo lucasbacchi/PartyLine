@@ -1,7 +1,5 @@
 import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
 import { useApp, type OrgSettings } from "../context/AppContext";
 import {
     IconBuilding,
@@ -144,9 +142,7 @@ export default function OrgSettingsPage() {
     };
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-            <Navbar />
-
+        <>
             {!currentTenant ? (
                 <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-16 sm:px-6">
                     <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center">
@@ -801,8 +797,6 @@ export default function OrgSettingsPage() {
                 </div>
             )}
 
-            <Footer />
-
             {/* Toast Feedback */}
             {toastMessage && (
                 <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-white shadow-2xl animate-fade-in">
@@ -810,6 +804,6 @@ export default function OrgSettingsPage() {
                     <span>{toastMessage}</span>
                 </div>
             )}
-        </div>
+        </>
     );
 }

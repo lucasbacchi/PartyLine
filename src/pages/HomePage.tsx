@@ -1,7 +1,5 @@
 import { Link } from "react-router";
 import { useUser } from "../context/UserContext";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
 import { IconShield, IconLock, IconPhone, IconCheckCircle } from "../components/Icons";
 
 export function meta() {
@@ -34,12 +32,10 @@ export default function HomePage() {
     const { user } = useUser();
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 relative overflow-x-clip flex flex-col justify-between">
+        <div className="relative flex-1 overflow-x-clip flex flex-col">
             {/* Subtle background glow */}
             <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -z-10 h-96 w-96 rounded-full bg-blue-600/10 blur-[120px] pointer-events-none" />
             <div className="absolute top-3/4 left-1/4 -z-10 h-80 w-80 rounded-full bg-indigo-600/5 blur-[100px] pointer-events-none" />
-
-            <Navbar />
 
             <main className="flex-1">
                 {/* Hero section */}
@@ -230,8 +226,6 @@ export default function HomePage() {
                     </div>
                 </section>
             </main>
-
-            <Footer />
         </div>
     );
 }

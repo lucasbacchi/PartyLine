@@ -1,9 +1,8 @@
-import { onAuthStateChanged, type User } from "firebase/auth";
+import type { User } from "firebase/auth";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
-import { auth, getFirebaseAppCheckToken } from "../firebase";
+import { getFirebaseAppCheckToken } from "../firebase";
+import { useAdminUser } from "../layouts/AdminLayout";
 import { getApiBaseUrl } from "../utils/apiUrl";
 import { IconCheckCircle, IconClock, IconFileText, IconSearch, IconShield, IconTrash } from "../components/Icons";
 
@@ -92,9 +91,7 @@ function formatRelativeTime(iso: string): string {
 }
 
 export default function AdminAuditPage() {
-    const [user, setUser] = useState<User | null>(null);
-    const [isAdmin, setIsAdmin] = useState(false);
-    const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+    const user = useAdminUser();
 
     const [logs, setLogs] = useState<AuditLogEntry[]>([]);
     const [stats, setStats] = useState<AuditStats | null>(null);
@@ -113,23 +110,7 @@ export default function AdminAuditPage() {
     const [error, setError] = useState<string | null>(null);
     const [notice, setNotice] = useState<string | null>(null);
 
-    useEffect(
-        () =>
-            onAuthStateChanged(auth, async (nextUser) => {
-                setUser(nextUser);
-                if (nextUser) {
-                    const token = await nextUser.getIdTokenResult();
-                    setIsAdmin(token.claims.admin === true);
-                } else {
-                    setIsAdmin(false);
-                }
-                setIsCheckingAuth(false);
-            }),
-        []
-    );
-
     const loadAuditLogs = useCallback(async () => {
-        if (!user || !isAdmin) return;
         setIsBusy(true);
         setError(null);
         try {
@@ -150,13 +131,11 @@ export default function AdminAuditPage() {
         } finally {
             setIsBusy(false);
         }
-    }, [user, isAdmin]);
+    }, [user]);
 
     useEffect(() => {
-        if (user && isAdmin) {
-            void loadAuditLogs();
-        }
-    }, [user, isAdmin, loadAuditLogs]);
+        void loadAuditLogs();
+    }, [loadAuditLogs]);
 
     async function handleSyncTwilio() {
         if (!user) return;
@@ -293,69 +272,12 @@ export default function AdminAuditPage() {
         source !== "all" ||
         sinceHours !== "0";
 
-    if (isCheckingAuth) {
-        return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-                <Navbar />
-                <main className="flex-1 flex items-center justify-center">
-                    <div className="h-8 w-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
-                </main>
-                <Footer />
-            </div>
-        );
-    }
-
-    if (!user) {
-        return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-                <Navbar />
-                <main className="mx-auto max-w-3xl p-8 flex-1 flex flex-col items-center justify-center text-center">
-                    <h1 className="text-3xl font-bold">System Audit Logs</h1>
-                    <p className="mt-2 text-slate-400">Please sign in with an administrator account to continue.</p>
-                    <Link
-                        to="/login"
-                        className="mt-4 rounded-xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-500 transition cursor-pointer"
-                    >
-                        Sign in
-                    </Link>
-                </main>
-                <Footer />
-            </div>
-        );
-    }
-
-    if (!isAdmin) {
-        return (
-            <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between">
-                <Navbar />
-                <main className="mx-auto max-w-3xl p-8 flex-1 flex flex-col items-center justify-center text-center">
-                    <div className="grid h-12 w-12 place-items-center rounded-2xl bg-red-500/10 text-red-400 border border-red-500/20 mb-3">
-                        <IconShield className="h-6 w-6" />
-                    </div>
-                    <h1 className="text-2xl font-bold">Access Restricted</h1>
-                    <p className="mt-2 text-sm text-slate-400">
-                        Global administrator access is required to view system-wide audit logs.
-                    </p>
-                    <Link
-                        to="/events"
-                        className="mt-4 rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition cursor-pointer"
-                    >
-                        Back to Events
-                    </Link>
-                </main>
-                <Footer />
-            </div>
-        );
-    }
-
     const totalStored = stats?.totalStored ?? logs.length;
     const maxEvents = stats?.maxEvents ?? 1000;
     const capacityPct = Math.min(100, Math.round((totalStored / maxEvents) * 100));
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between">
-            <Navbar />
-
+        <>
             {/* Header */}
             <div className="border-b border-slate-800 bg-slate-900/40">
                 <div className="mx-auto max-w-7xl px-4 py-7 sm:px-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -783,7 +705,6 @@ export default function AdminAuditPage() {
                     )}
                 </div>
             </main>
-            <Footer />
-        </div>
+        </>
     );
 }

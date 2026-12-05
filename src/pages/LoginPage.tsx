@@ -19,7 +19,6 @@ import { auth } from "../firebase";
 import { useApp } from "../context/AppContext";
 import { useUser } from "../context/UserContext";
 import { IconBuilding, IconCheckCircle, IconShield, IconUsers } from "../components/Icons";
-import Footer from "../components/Footer";
 import AccountLinkModal from "../components/AccountLinkModal";
 import { formatPhoneDisplay, normalizePhoneNumber } from "../utils/phone";
 import { formatFirebaseAuthError } from "../utils/authErrors";
@@ -512,7 +511,7 @@ export default function LoginPage() {
     const normalizedPreview = phoneNumber.trim() ? normalizePhoneNumber(phoneNumber) : null;
 
     return (
-        <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col justify-between">
+        <>
             <main className="flex-1 flex flex-col justify-center px-4 py-12 sm:px-6 lg:px-8 relative overflow-x-clip">
                 <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -z-10 h-96 w-96 rounded-full bg-blue-600/10 blur-[120px] pointer-events-none" />
 
@@ -1108,7 +1107,6 @@ export default function LoginPage() {
                     )}
                 </div>
             </main>
-            <Footer />
 
             {linkModalState && (
                 <AccountLinkModal
@@ -1145,6 +1143,6 @@ export default function LoginPage() {
                     }}
                 />
             )}
-        </div>
+        </>
     );
 }
