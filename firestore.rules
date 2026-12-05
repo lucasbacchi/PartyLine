@@ -34,8 +34,12 @@ service cloud.firestore {
       }
     }
 
-    // Audit logs are written and read strictly through the Admin/Backend API
+    // Audit logs and system config are written and read strictly through the Admin/Backend API
     match /audit_logs/{logId} {
+      allow read, write: if false;
+    }
+
+    match /system_config/{docId} {
       allow read, write: if false;
     }
 

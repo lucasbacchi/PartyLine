@@ -1,7 +1,8 @@
 param(
     [string]$Project = $(if ($env:GCP_PROJECT) { $env:GCP_PROJECT } else { "partyline-phone-system" }),
     [string]$Service = $(if ($env:CLOUD_RUN_SERVICE) { $env:CLOUD_RUN_SERVICE } else { "partyline-api" }),
-    [string]$AllowedOrigins = $(if ($env:ALLOWED_ORIGINS) { $env:ALLOWED_ORIGINS } else { "https://partyline.lucasbacchi.com,https://api.partyline.lucasbacchi.com,http://localhost:5173,http://localhost:5174" })
+    [string]$AllowedOrigins = $(if ($env:ALLOWED_ORIGINS) { $env:ALLOWED_ORIGINS } else { "https://partyline.lucasbacchi.com,https://api.partyline.lucasbacchi.com,http://localhost:5173,http://localhost:5174" }),
+    [string]$PublicBaseUrl = $(if ($env:PROD_PUBLIC_BASE_URL) { $env:PROD_PUBLIC_BASE_URL } else { "https://api.partyline.lucasbacchi.com" })
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,19 +23,15 @@ try {
             $line = $_.Trim()
             if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
                 $varName = ($line.Split("=")[0]).Trim()
-                if ($varName -notin @("PORT", "K_SERVICE", "K_REVISION", "K_CONFIGURATION")) {
+                if ($varName -notin @("PORT", "K_SERVICE", "K_REVISION", "K_CONFIGURATION", "PUBLIC_BASE_URL", "ALLOWED_ORIGINS")) {
                     $envVars += $line
                 }
             }
         }
     }
 
-    if (-not ($envVars -match "^ALLOWED_ORIGINS=")) {
-        $envVars += "ALLOWED_ORIGINS=$AllowedOrigins"
-    }
-    if (-not ($envVars -match "^PUBLIC_BASE_URL=")) {
-        $envVars += "PUBLIC_BASE_URL=https://api.partyline.lucasbacchi.com"
-    }
+    $envVars += "ALLOWED_ORIGINS=$AllowedOrigins"
+    $envVars += "PUBLIC_BASE_URL=$PublicBaseUrl"
 
     $envVarArg = "^||^" + ($envVars -join "||")
 

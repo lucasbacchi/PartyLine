@@ -37,6 +37,13 @@ import twilioNumbersRouter from "./routes/twilioNumbers.js";
 import communicationHistoryRouter from "./routes/communicationHistory.js";
 import { adminAuditRouter, clientAuditRouter } from "./routes/auditLogs.js";
 import { recordAuditLog } from "./auditLog.js";
+import {
+    checkDevTargetHealth,
+    getDevRoutingConfig,
+    maybeRouteWebhookToDev,
+    saveDevRoutingConfig,
+    verifyDevProxyRequest
+} from "./devRouting.js";
 
 const app = express();
 const port = Number(process.env.PORT ?? 8080);
@@ -145,6 +152,10 @@ export function getPublicUrl(path: string): string {
 }
 
 function requireValidTwilioRequest(req: Request, res: Response): boolean {
+    if (verifyDevProxyRequest(req)) {
+        return true;
+    }
+
     const signature = req.header("X-Twilio-Signature");
 
     if (!signature) {
@@ -211,10 +222,20 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
         return;
     }
 
-    try {
-        const to = (req.body.To || req.body.Called || "").trim();
-        const from = (req.body.From || req.body.Caller || "").trim();
+    const to = (req.body.To || req.body.Called || "").trim();
+    const from = (req.body.From || req.body.Caller || "").trim();
 
+    if (
+        await maybeRouteWebhookToDev(req, res, {
+            mode: "voice-redirect",
+            from,
+            to
+        })
+    ) {
+        return;
+    }
+
+    try {
         // 1. Find matching tenant by phone number
         interface TenantSettings {
             answerMessage?: string;
@@ -898,12 +919,31 @@ app.post("/twilio/webhooks/voice/outbound", async (req: Request, res: Response) 
         }
     }
 
-    try {
-        const to = (req.body.To || req.body.Called || "").trim();
-        const tenantId = (req.body.tenantId || "").trim();
+    const to = String(req.body.To || req.body.Called || req.query.To || "").trim();
+    const tenantId = String(req.body.tenantId || req.query.tenantId || "").trim();
+    const requestedCallerId =
+        typeof (req.body.callerId ?? req.query.callerId) === "string"
+            ? String(req.body.callerId ?? req.query.callerId).trim()
+            : "";
 
-        let callerId: string | null =
-            typeof req.body.callerId === "string" && req.body.callerId.trim() ? req.body.callerId.trim() : null;
+    if (
+        await maybeRouteWebhookToDev(req, res, {
+            mode: "voice-redirect",
+            from: requestedCallerId || (typeof req.body.From === "string" ? req.body.From : ""),
+            to,
+            tenantId: tenantId || null,
+            extraRedirectParams: {
+                ...(tenantId ? { tenantId } : {}),
+                ...(requestedCallerId ? { callerId: requestedCallerId } : {}),
+                ...(to ? { To: to } : {})
+            }
+        })
+    ) {
+        return;
+    }
+
+    try {
+        let callerId: string | null = requestedCallerId || null;
 
         if (!callerId && tenantId) {
             const tenantDoc = await db.collection("tenants").doc(tenantId).get();
@@ -1000,9 +1040,20 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
         return;
     }
 
-    const response = new twilio.twiml.MessagingResponse();
     const from = (req.body.From || "").trim();
     const to = (req.body.To || "").trim();
+
+    if (
+        await maybeRouteWebhookToDev(req, res, {
+            mode: "http-proxy",
+            from,
+            to
+        })
+    ) {
+        return;
+    }
+
+    const response = new twilio.twiml.MessagingResponse();
     const body = typeof req.body.Body === "string" ? req.body.Body.trim().slice(0, 1600) : "";
     const normalizedFrom = normalizeE164Phone(from) ?? from;
     const normalizedTo = normalizeE164Phone(to) ?? to;
@@ -1296,6 +1347,74 @@ adminApi.get("/status", async (_req: Request, res: Response) => {
         : "degraded";
 
     res.status(status === "ok" ? 200 : 503).json({ status, services });
+});
+
+adminApi.get("/dev-routing", async (_req: Request, res: Response) => {
+    try {
+        const [config, tenantsSnap] = await Promise.all([
+            getDevRoutingConfig(),
+            db.collection("tenants").limit(100).get()
+        ]);
+
+        const tenants = tenantsSnap.docs
+            .filter((d: QueryDocumentSnapshot) => !d.data().isDeleted)
+            .map((d: QueryDocumentSnapshot) => {
+                const data = d.data();
+                return {
+                    id: d.id,
+                    name: typeof data.name === "string" && data.name.trim() ? data.name.trim() : d.id,
+                    phoneNumbers: getPhoneNumbers(data.phoneNumbers)
+                };
+            })
+            .sort((a, b) => a.name.localeCompare(b.name));
+
+        res.json({ config, tenants });
+    } catch (error) {
+        console.error("Failed to load dev routing configuration", error);
+        res.status(500).json({ error: "Unable to load dev routing configuration." });
+    }
+});
+
+adminApi.put("/dev-routing", writeRateLimit, async (req: Request, res: Response) => {
+    try {
+        const actor = res.locals.user?.email ?? res.locals.user?.uid ?? null;
+        const config = await saveDevRoutingConfig(req.body ?? {}, actor);
+
+        void recordAuditLog({
+            category: "admin",
+            action: "admin.dev_routing_updated",
+            summary: `${config.enabled ? "Enabled" : "Disabled"} dev webhook routing (${config.overrideNumbers.length} numbers, ${config.overrideTenantIds.length} organizations)`,
+            actorUid: res.locals.user?.uid ?? null,
+            actorEmail: res.locals.user?.email ?? null,
+            source: "admin-api",
+            metadata: {
+                enabled: config.enabled,
+                devBaseUrl: config.devBaseUrl,
+                overrideNumbers: config.overrideNumbers,
+                overrideTenantIds: config.overrideTenantIds
+            }
+        });
+
+        res.json({ config });
+    } catch (error) {
+        res.status(400).json({
+            error: error instanceof Error ? error.message : "Unable to update dev routing configuration."
+        });
+    }
+});
+
+adminApi.post("/dev-routing/health-check", async (req: Request, res: Response) => {
+    try {
+        const requestedUrl = typeof req.body?.devBaseUrl === "string" ? req.body.devBaseUrl.trim() : "";
+        const targetUrl = requestedUrl || (await getDevRoutingConfig()).devBaseUrl;
+        const result = await checkDevTargetHealth(targetUrl, 2500);
+        res.json({ devBaseUrl: targetUrl, ...result });
+    } catch (error) {
+        res.status(400).json({
+            reachable: false,
+            error: error instanceof Error ? error.message : "Unable to check dev tunnel health."
+        });
+    }
 });
 
 adminApi.post("/twilio/sms", writeRateLimit, async (req: Request, res: Response) => {
