@@ -512,7 +512,7 @@ export default function OrgSettingsPage() {
                                         <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 p-4 cursor-pointer hover:border-slate-700 transition">
                                             <div>
                                                 <p className="text-sm font-semibold text-white">
-                                                    Allow Web Browser Calling (WebRTC)
+                                                    Allow Web Browser Calling
                                                 </p>
                                                 <p className="text-xs text-slate-400 mt-0.5">
                                                     Allow scheduled team members to answer incoming calls directly in

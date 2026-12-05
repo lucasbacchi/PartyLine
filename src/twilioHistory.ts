@@ -25,6 +25,8 @@ export type TwilioTextHistoryItem = {
     direction: string;
     createdAt: string | null;
     sentAt: string | null;
+    sentByName?: string | null;
+    via?: "web" | "sms-proxy" | "auto-reply" | null;
 };
 
 type HistoryResponse = {

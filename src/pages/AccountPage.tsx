@@ -450,7 +450,7 @@ export default function AccountPage() {
                                         <div>
                                             <div className="flex items-center gap-2">
                                                 <p className="text-sm font-medium text-white">
-                                                    Receive Calls in Web Browser (WebRTC)
+                                                    Receive Calls in Web Browser
                                                 </p>
                                                 <span
                                                     className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${

@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import twilio from "twilio";
-import { db } from "../firebase.js";
+import { auth, db } from "../firebase.js";
 import { requireTenantMember, requireTenantNonViewer, getTenantIdParam } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 import {
@@ -10,6 +10,8 @@ import {
     getPhoneNumbers,
     validateTwilioPhoneNumber
 } from "../twilio.js";
+import { prepareExternalOutboundSms, resolveActiveEventAndHost, syncWebReplyToHostSms } from "../smsProxy.js";
+import { normalizePhoneNumber } from "../utils/phone.js";
 
 const router = Router({ mergeParams: true });
 
@@ -37,7 +39,19 @@ type TextHistoryItem = {
     direction: string;
     createdAt: string | null;
     sentAt: string | null;
+    sentByName?: string | null;
+    via?: "web" | "sms-proxy" | "auto-reply" | null;
 };
+
+function isLegacyProxyMessageBody(body: string): boolean {
+    return (
+        body.startsWith("[PartyLine - ") ||
+        body.startsWith("[PartyLine Voicemail Alert]") ||
+        body.startsWith("Welcome to PartyLine (") ||
+        body.startsWith("PartyLine Host Commands") ||
+        body.startsWith("↳ ")
+    );
+}
 
 function parseLimit(value: unknown): number {
     if (value === undefined) return 50;
@@ -205,23 +219,63 @@ router.get("/texts", requireTenantMember, async (req: Request, res: Response) =>
         }
 
         const client = getTwilioClient();
+        const fetchLimit = Math.min(100, limit * 2);
+
+        const eventsSnap = await db.collection("twilio_events").where("tenantId", "==", tenantId).get();
+        const smsEventMetaBySid = new Map<
+            string,
+            { isProxyRelay: boolean; direction?: string; sentByName?: string | null; proxyStatus?: string }
+        >();
+        for (const docSnap of eventsSnap.docs) {
+            const d = docSnap.data();
+            if (d.type !== "sms" || typeof d.sid !== "string" || !d.sid) continue;
+            smsEventMetaBySid.set(d.sid, {
+                isProxyRelay: d.isProxyRelay === true,
+                direction: typeof d.direction === "string" ? d.direction : undefined,
+                sentByName:
+                    typeof d.proxiedFromHostName === "string"
+                        ? d.proxiedFromHostName
+                        : typeof d.sentByName === "string"
+                          ? d.sentByName
+                          : null,
+                proxyStatus: typeof d.proxyStatus === "string" ? d.proxyStatus : undefined
+            });
+        }
+
         const messagesBySid = new Map<string, TextHistoryItem>();
         for (const phoneNumber of tenant.numbers) {
             const [toNumber, fromNumber] = await Promise.all([
-                client.messages.list({ to: phoneNumber, limit }),
-                client.messages.list({ from: phoneNumber, limit })
+                client.messages.list({ to: phoneNumber, limit: fetchLimit }),
+                client.messages.list({ from: phoneNumber, limit: fetchLimit })
             ]);
 
             for (const message of [...toNumber, ...fromNumber]) {
+                const meta = smsEventMetaBySid.get(message.sid);
+                if (meta?.isProxyRelay || isLegacyProxyMessageBody(message.body)) {
+                    continue;
+                }
+
+                const effectiveDirection = meta?.direction ?? message.direction;
+                let via: TextHistoryItem["via"] = null;
+                if (effectiveDirection === "outbound-proxy") {
+                    via = "sms-proxy";
+                } else if (effectiveDirection === "outbound-api") {
+                    via = "web";
+                } else if (effectiveDirection === "outbound-reply") {
+                    via = "auto-reply";
+                }
+
                 messagesBySid.set(message.sid, {
                     sid: message.sid,
                     from: message.from,
                     to: message.to,
                     body: message.body.slice(0, 1600),
                     status: message.status,
-                    direction: message.direction,
+                    direction: effectiveDirection,
                     createdAt: message.dateCreated?.toISOString() ?? null,
-                    sentAt: message.dateSent?.toISOString() ?? null
+                    sentAt: message.dateSent?.toISOString() ?? null,
+                    sentByName: meta?.sentByName ?? null,
+                    via
                 });
             }
         }
@@ -248,25 +302,48 @@ router.post("/texts", requireTenantNonViewer, writeRateLimit, async (req: Reques
         }
 
         const cleanBody = body.trim().slice(0, 1600);
-        const cleanTo = validateTwilioPhoneNumber(to, "to");
+        const normalizedTo = typeof to === "string" ? normalizePhoneNumber(to) : null;
+        const cleanTo = validateTwilioPhoneNumber(normalizedTo ?? to, "to");
 
-        const tenant = await loadTenantNumbers(tenantId);
-        if (!tenant.exists || tenant.numbers.length === 0) {
+        const tenantDoc = await db.collection("tenants").doc(tenantId).get();
+        const tenantNumbers = getPhoneNumbers(tenantDoc.data()?.phoneNumbers);
+        if (!tenantDoc.exists || tenantNumbers.length === 0) {
             res.status(400).json({ error: "Organization has no configured phone numbers to send from." });
             return;
         }
 
+        const tenantName =
+            typeof tenantDoc.data()?.name === "string" && tenantDoc.data()!.name.trim()
+                ? tenantDoc.data()!.name.trim()
+                : "PartyLine";
+
         // Pick requested 'from' or tenant's primary/first number
-        let senderNumber = tenant.numbers[0];
-        if (typeof from === "string" && tenant.numbers.includes(from.trim())) {
+        let senderNumber = tenantNumbers[0];
+        if (typeof from === "string" && tenantNumbers.includes(from.trim())) {
             senderNumber = from.trim();
         }
+
+        const senderUid = res.locals.user?.uid as string | undefined;
+        let senderName = "Team Member";
+        if (senderUid) {
+            const [authUser, userDoc] = await Promise.all([
+                auth.getUser(senderUid).catch(() => null),
+                db.collection("users").doc(senderUid).get()
+            ]);
+            senderName =
+                (typeof userDoc.data()?.displayName === "string" && userDoc.data()!.displayName.trim()) ||
+                authUser?.displayName ||
+                authUser?.email ||
+                "Team Member";
+        }
+
+        const { finalBody } = await prepareExternalOutboundSms(tenantId, tenantName, cleanTo, cleanBody);
 
         const client = getTwilioClient();
         const sent = await client.messages.create({
             from: senderNumber,
             to: cleanTo,
-            body: cleanBody
+            body: finalBody
         });
 
         // Store event in twilio_events
@@ -275,23 +352,43 @@ router.post("/texts", requireTenantNonViewer, writeRateLimit, async (req: Reques
             sid: sent.sid,
             from: sent.from,
             to: sent.to,
-            body: cleanBody,
+            body: finalBody,
             direction: "outbound-api",
             status: sent.status,
             tenantId,
+            sentByUid: senderUid ?? null,
+            sentByName: senderName,
             receivedAt: new Date()
         });
+
+        // Sync online reply to the active host's SMS thread so all histories stay intact
+        const activeEvent = await resolveActiveEventAndHost(tenantId).catch(() => null);
+        syncWebReplyToHostSms({
+            tenantId,
+            tenantName,
+            orgNumber: senderNumber,
+            externalPhone: cleanTo,
+            senderName,
+            body: cleanBody,
+            activeHostPhone: activeEvent?.onDutyHost?.hostPhone ?? null,
+            activeHostUid: activeEvent?.onDutyHost?.hostUid ?? null,
+            activeHostName: activeEvent?.onDutyHost?.hostName ?? null,
+            activeEventId: activeEvent?.id ?? null,
+            activeEventTitle: activeEvent?.title ?? null
+        }).catch((err: unknown) => console.warn("Failed to sync web SMS reply to host:", err));
 
         res.status(201).json({
             message: {
                 sid: sent.sid,
                 from: sent.from,
                 to: sent.to,
-                body: cleanBody,
+                body: finalBody,
                 status: sent.status,
                 direction: "outbound-api",
                 createdAt: sent.dateCreated ? sent.dateCreated.toISOString() : new Date().toISOString(),
-                sentAt: sent.dateSent ? sent.dateSent.toISOString() : new Date().toISOString()
+                sentAt: sent.dateSent ? sent.dateSent.toISOString() : new Date().toISOString(),
+                sentByName: senderName,
+                via: "web"
             }
         });
     } catch (error) {

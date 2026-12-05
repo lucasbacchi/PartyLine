@@ -1079,12 +1079,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         };
     }, [currentTenant?.id, isLoadingTenants, user]);
 
-    // Compute latest human reply timestamp per contact (direction === "outbound-api")
+    // Compute latest human reply timestamp per contact (outbound-api or outbound-proxy)
     // Auto-replies (outbound-reply) do NOT mark inbound messages as read.
     const latestReplyByContact = React.useMemo(() => {
         const map = new Map<string, number>();
         for (const msg of smsMessages) {
-            if (msg.direction === "outbound-api" && msg.to) {
+            if ((msg.direction === "outbound-api" || msg.direction === "outbound-proxy") && msg.to) {
                 const t = Date.parse(msg.sentAt || msg.createdAt || "") || 0;
                 const prev = map.get(msg.to) ?? 0;
                 if (t > prev) {

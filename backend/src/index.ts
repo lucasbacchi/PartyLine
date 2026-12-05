@@ -15,6 +15,14 @@ import {
     getTwilioWebhookAuthToken,
     validateTwilioPhoneNumber
 } from "./twilio.js";
+import {
+    forwardExternalSmsToHost,
+    handleHostProxySms,
+    maybeSendHostOnboardingSms,
+    prepareExternalOutboundSms,
+    resolveActiveEventAndHost,
+    updateSmsOptOutStatus
+} from "./smsProxy.js";
 import usersRouter from "./routes/users.js";
 import tenantsRouter from "./routes/tenants.js";
 import membersRouter from "./routes/members.js";
@@ -737,10 +745,19 @@ async function notifyHostOfVoicemail(tenantId: string, eventId: string, caller: 
     if (!targetPhone) return;
 
     const tenantDoc = await db.collection("tenants").doc(tenantId).get();
+    const tenantName = (tenantDoc.data()?.name as string) || "PartyLine";
     const numbers = getPhoneNumbers(tenantDoc.data()?.phoneNumbers);
     if (numbers.length === 0) return;
 
     const sender = numbers[0];
+    await maybeSendHostOnboardingSms({
+        tenantId,
+        orgName: tenantName,
+        orgNumber: sender,
+        hostPhone: targetPhone,
+        hostUid: null
+    }).catch((err: unknown) => console.warn("Host onboarding SMS check warning:", err));
+
     const preview = transcript.length > 120 ? `${transcript.slice(0, 117)}...` : transcript;
     const body = `[PartyLine Voicemail Alert] New message from ${caller}: "${preview}". Listen in your Call Inbox.`;
 
@@ -893,6 +910,8 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
     const from = (req.body.From || "").trim();
     const to = (req.body.To || "").trim();
     const body = typeof req.body.Body === "string" ? req.body.Body.trim().slice(0, 1600) : "";
+    const normalizedFrom = normalizeE164Phone(from) ?? from;
+    const normalizedTo = normalizeE164Phone(to) ?? to;
 
     let matchedTenantId: string | null = null;
     let matchedTenant: {
@@ -905,9 +924,19 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
         };
         [key: string]: unknown;
     } | null = null;
-    let activeEvent: { id: string; [key: string]: unknown } | null = null;
+    let activeEventId: string | null = null;
     let proxiedTo: string | null = null;
-    let proxyStatus: "proxied" | "off_duty_autoreply" | "proxy_failed" | "no_tenant" = "no_tenant";
+    let isProxyRelay = false;
+    let directionOverride: string | undefined;
+    let proxyStatus:
+        | "proxied"
+        | "off_duty_autoreply"
+        | "proxy_failed"
+        | "no_tenant"
+        | "host_reply_proxied"
+        | "host_command"
+        | "opt_out_updated"
+        | "help_reply" = "no_tenant";
 
     try {
         // 1. Find matching tenant by destination phone number
@@ -916,7 +945,7 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
             const data = docSnap.data();
             if (data.isDeleted) continue;
             const numbers = getPhoneNumbers(data.phoneNumbers);
-            if (numbers.includes(to)) {
+            if (numbers.includes(normalizedTo)) {
                 matchedTenant = data;
                 matchedTenantId = docSnap.id;
                 break;
@@ -929,114 +958,121 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
             matchedTenantId = activeTenantDocs[0].id;
         }
 
-        // 2. Check for an active on-duty event right now
-        const now = new Date();
-        if (matchedTenantId) {
-            const eventsSnap = await db.collection("tenants").doc(matchedTenantId).collection("events").get();
-            const activeDoc = eventsSnap.docs.find(
-                (d: QueryDocumentSnapshot) => !d.data().isDeleted && isEventCurrentlyActive(d.data(), now)
+        const tenantName =
+            typeof matchedTenant?.name === "string" && matchedTenant.name.trim()
+                ? matchedTenant.name.trim()
+                : "PartyLine";
+
+        // 2. Track carrier opt-out / opt-in keywords
+        const upperBody = body.trim().toUpperCase();
+        const stopKeywords = new Set(["STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"]);
+        const startKeywords = new Set(["START", "UNSTOP", "YES"]);
+        if (matchedTenantId && stopKeywords.has(upperBody)) {
+            await updateSmsOptOutStatus(matchedTenantId, normalizedFrom, true);
+            proxyStatus = "opt_out_updated";
+        } else if (matchedTenantId && startKeywords.has(upperBody)) {
+            await updateSmsOptOutStatus(matchedTenantId, normalizedFrom, false);
+            proxyStatus = "opt_out_updated";
+        } else if (matchedTenantId) {
+            // 3. Resolve current active event and on-duty host
+            const activeEvent = await resolveActiveEventAndHost(matchedTenantId);
+            activeEventId = activeEvent?.id ?? null;
+
+            // 4. Check if this inbound SMS is a building host replying or issuing a command
+            const isCurrentOnDutyHost = Boolean(
+                activeEvent?.onDutyHost && activeEvent.onDutyHost.hostPhone === normalizedFrom
             );
-            if (activeDoc) {
-                activeEvent = { id: activeDoc.id, ...activeDoc.data() };
-            }
-        }
+            const hostHandled = await handleHostProxySms({
+                tenantId: matchedTenantId,
+                tenantName,
+                orgNumber: normalizedTo,
+                hostPhone: normalizedFrom,
+                isCurrentOnDutyHost,
+                inboundSid: req.body.MessageSid ?? null,
+                rawBody: body
+            });
 
-        if (activeEvent && matchedTenantId) {
-            // 3. Resolve on-duty host phone (primary first, then backup if primary is DND or missing phone)
-            const candidateHosts = [
-                {
-                    uid: (activeEvent.primaryUid || activeEvent.primaryHostUid) as string | undefined,
-                    phone: (activeEvent.primaryPhone || activeEvent.primaryHostPhone) as string | undefined,
-                    name: (activeEvent.primaryName || activeEvent.primaryHostName) as string | undefined
-                },
-                {
-                    uid: (activeEvent.backupUid || activeEvent.backupHostUid) as string | undefined,
-                    phone: (activeEvent.backupPhone || activeEvent.backupHostPhone) as string | undefined,
-                    name: (activeEvent.backupName || activeEvent.backupHostName) as string | undefined
+            if (hostHandled.handled) {
+                isProxyRelay = true;
+                directionOverride = "inbound-host-relay";
+                activeEventId = hostHandled.eventId ?? activeEventId;
+                if (hostHandled.proxiedToExternal) {
+                    proxiedTo = hostHandled.proxiedToExternal;
+                    proxyStatus = "host_reply_proxied";
+                } else {
+                    proxyStatus = "host_command";
                 }
-            ];
-
-            let targetHostPhone: string | null = null;
-            for (const host of candidateHosts) {
-                if (!host.uid && !host.phone) continue;
-
-                let isDnd = false;
-                let profilePhone: unknown = null;
-                if (host.uid) {
-                    const userDoc = await db.collection("users").doc(host.uid).get();
-                    if (userDoc.exists) {
-                        isDnd = userDoc.data()?.doNotDisturb === true;
-                        profilePhone = userDoc.data()?.phoneNumber;
-                    }
-                    if (!host.phone && !profilePhone) {
-                        const memberDoc = await db
-                            .collection("tenants")
-                            .doc(matchedTenantId)
-                            .collection("members")
-                            .doc(host.uid)
-                            .get();
-                        profilePhone = memberDoc.data()?.phoneNumber;
-                    }
+                if (hostHandled.replyToHost) {
+                    response.message(hostHandled.replyToHost);
                 }
-
-                if (isDnd) continue;
-                const normalized = normalizeE164Phone(host.phone) ?? normalizeE164Phone(profilePhone);
-                if (normalized) {
-                    targetHostPhone = normalized;
-                    break;
-                }
-            }
-
-            const normalizedFrom = normalizeE164Phone(from);
-            if (!targetHostPhone || !to) {
-                proxyStatus = "proxy_failed";
+            } else if (upperBody === "HELP" || upperBody === "INFO") {
+                // External caller requesting A2P 10DLC HELP
+                proxyStatus = "help_reply";
                 response.message(
-                    "We're sorry, your message could not be forwarded to the on-duty host right now. Please try calling instead."
+                    `${tenantName} via PartyLine: Proxied on-site support SMS line. Msg frequency varies; msg & data rates may apply. Reply STOP to opt out. Terms: https://partyline.lucasbacchi.com/sms-terms`
                 );
-            } else if (targetHostPhone === normalizedFrom) {
-                // Sender is the on-duty host texting the org line; no need to loop back to them
-                proxyStatus = "proxied";
-                proxiedTo = targetHostPhone;
-            } else {
-                const eventLabel =
-                    typeof activeEvent.title === "string" && activeEvent.title.trim()
-                        ? activeEvent.title.trim()
-                        : "On Duty";
-                const senderLabel =
-                    typeof activeEvent.renterName === "string" &&
-                    activeEvent.renterName.trim() &&
-                    normalizeE164Phone(activeEvent.renterPhone) === normalizedFrom
-                        ? `${activeEvent.renterName.trim()} (${from})`
-                        : from || "Unknown";
-
-                const forwardedBody = `[PartyLine - ${eventLabel}] From ${senderLabel}: ${body}`.slice(0, 1600);
-
-                try {
-                    await getTwilioClient().messages.create({
-                        from: to,
-                        to: targetHostPhone,
-                        body: forwardedBody
-                    });
-                    proxiedTo = targetHostPhone;
-                    proxyStatus = "proxied";
-                } catch (proxyError) {
-                    console.error("Failed to proxy inbound SMS to on-duty host:", proxyError);
+            } else if (activeEvent) {
+                // 5. External caller texting during an active shift -> proxy to on-duty host
+                if (!activeEvent.onDutyHost || !normalizedTo) {
                     proxyStatus = "proxy_failed";
-                    response.message(
-                        "We're sorry, your message could not be forwarded to the on-duty host at this time. Please try calling or check back shortly."
+                    const { finalBody } = await prepareExternalOutboundSms(
+                        matchedTenantId,
+                        tenantName,
+                        normalizedFrom,
+                        "We're sorry, your message could not be forwarded to the on-duty host right now. Please try calling instead."
                     );
+                    response.message(finalBody);
+                } else {
+                    const externalName =
+                        activeEvent.renterName && activeEvent.renterPhone === normalizedFrom
+                            ? activeEvent.renterName
+                            : null;
+
+                    try {
+                        await forwardExternalSmsToHost({
+                            tenantId: matchedTenantId,
+                            tenantName,
+                            orgNumber: normalizedTo,
+                            hostPhone: activeEvent.onDutyHost.hostPhone,
+                            hostUid: activeEvent.onDutyHost.hostUid,
+                            hostName: activeEvent.onDutyHost.hostName,
+                            eventId: activeEvent.id,
+                            eventTitle: activeEvent.title,
+                            externalPhone: normalizedFrom,
+                            externalName,
+                            body
+                        });
+                        proxiedTo = activeEvent.onDutyHost.hostPhone;
+                        proxyStatus = "proxied";
+                    } catch (proxyError) {
+                        console.error("Failed to proxy inbound SMS to on-duty host:", proxyError);
+                        proxyStatus = "proxy_failed";
+                        const { finalBody } = await prepareExternalOutboundSms(
+                            matchedTenantId,
+                            tenantName,
+                            normalizedFrom,
+                            "We're sorry, your message could not be forwarded to the on-duty host at this time. Please try calling or check back shortly."
+                        );
+                        response.message(finalBody);
+                    }
                 }
-            }
-        } else if (matchedTenant) {
-            // 4. No host is currently on duty -> auto-reply with the default message
-            proxyStatus = "off_duty_autoreply";
-            if (matchedTenant.settings?.smsAutoReplyEnabled !== false) {
-                const autoReply =
-                    typeof matchedTenant.settings?.smsAutoReplyMessage === "string" &&
-                    matchedTenant.settings.smsAutoReplyMessage.trim()
-                        ? matchedTenant.settings.smsAutoReplyMessage.trim()
-                        : DEFAULT_OFF_DUTY_SMS_REPLY;
-                response.message(autoReply);
+            } else if (matchedTenant) {
+                // 6. No host is currently on duty -> off-duty auto-reply (with 10DLC intro on first contact)
+                proxyStatus = "off_duty_autoreply";
+                if (matchedTenant.settings?.smsAutoReplyEnabled !== false) {
+                    const rawReply =
+                        typeof matchedTenant.settings?.smsAutoReplyMessage === "string" &&
+                        matchedTenant.settings.smsAutoReplyMessage.trim()
+                            ? matchedTenant.settings.smsAutoReplyMessage.trim()
+                            : DEFAULT_OFF_DUTY_SMS_REPLY;
+                    const { finalBody } = await prepareExternalOutboundSms(
+                        matchedTenantId,
+                        tenantName,
+                        normalizedFrom,
+                        rawReply
+                    );
+                    response.message(finalBody);
+                }
             }
         }
     } catch (error) {
@@ -1052,8 +1088,10 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
             from: from || null,
             to: to || null,
             body: body || null,
+            direction: directionOverride ?? "inbound",
+            isProxyRelay,
             tenantId: matchedTenantId,
-            eventId: activeEvent?.id ?? null,
+            eventId: activeEventId,
             proxiedTo,
             proxyStatus,
             receivedAt: new Date()

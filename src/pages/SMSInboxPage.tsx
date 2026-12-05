@@ -340,6 +340,19 @@ export default function SMSInbox() {
                     </div>
                 </div>
 
+                {/* SMS Proxy Behavior Callout */}
+                <div className="mb-4 rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-2.5 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                    <p>
+                        <span className="font-semibold text-blue-300">Two-Way SMS Proxy:</span> Texts to your org number
+                        forward to the on-duty host&apos;s cell. Hosts can reply directly via SMS (commands:{" "}
+                        <code className="rounded bg-slate-800 px-1 py-0.5 font-mono text-slate-200">LIST</code>,{" "}
+                        <code className="rounded bg-slate-800 px-1 py-0.5 font-mono text-slate-200">SWITCH #N</code>,{" "}
+                        <code className="rounded bg-slate-800 px-1 py-0.5 font-mono text-slate-200">#N msg</code>,{" "}
+                        <code className="rounded bg-slate-800 px-1 py-0.5 font-mono text-slate-200">HELP</code>). Web
+                        replies sent here also sync to the host&apos;s SMS thread.
+                    </p>
+                </div>
+
                 {/* Filter and search bar */}
                 <div className="mb-6 relative max-w-md">
                     <IconSearch className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
@@ -407,7 +420,7 @@ export default function SMSInbox() {
                                             }`}
                                         >
                                             <div className="relative grid h-10 w-10 shrink-0 place-items-center rounded-full bg-slate-800 text-xs font-bold text-white border border-slate-700">
-                                                {name ? name.slice(0, 2).toUpperCase() : "📱"}
+                                                {name ? name.slice(0, 2).toUpperCase() : "?"}
                                                 {hasUnread && (
                                                     <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full bg-blue-500 ring-2 ring-slate-900" />
                                                 )}
@@ -449,8 +462,13 @@ export default function SMSInbox() {
                                                         hasUnread ? "text-slate-100 font-medium" : "text-slate-400"
                                                     }`}
                                                 >
-                                                    {thread.lastMessage.direction === "outbound-api" && (
-                                                        <span className="text-blue-400 font-medium">You: </span>
+                                                    {(thread.lastMessage.direction === "outbound-api" ||
+                                                        thread.lastMessage.direction === "outbound-proxy") && (
+                                                        <span className="text-blue-400 font-medium">
+                                                            {thread.lastMessage.sentByName
+                                                                ? `${thread.lastMessage.sentByName}: `
+                                                                : "You: "}
+                                                        </span>
                                                     )}
                                                     {thread.lastMessage.body}
                                                 </p>
@@ -506,7 +524,7 @@ export default function SMSInbox() {
                                                     title={`Call back ${activeThread.contactNumber} from organization number`}
                                                 >
                                                     <IconPhone className="h-3.5 w-3.5" />
-                                                    Call Back (WebRTC)
+                                                    Call
                                                 </button>
                                             )}
                                         </div>
@@ -548,6 +566,15 @@ export default function SMSInbox() {
                                                         {isUnread && (
                                                             <span className="rounded bg-blue-500/20 border border-blue-500/40 px-1.5 py-0.2 text-[9px] font-bold uppercase text-blue-300">
                                                                 Unread
+                                                            </span>
+                                                        )}
+                                                        {isOutbound && msg.via && (
+                                                            <span className="rounded bg-slate-800 border border-slate-700 px-1.5 py-0.2 text-[9px] font-semibold text-slate-300">
+                                                                {msg.via === "sms-proxy"
+                                                                    ? `SMS Proxy${msg.sentByName ? ` · ${msg.sentByName}` : ""}`
+                                                                    : msg.via === "auto-reply"
+                                                                      ? "Auto-Reply"
+                                                                      : `Web${msg.sentByName ? ` · ${msg.sentByName}` : ""}`}
                                                             </span>
                                                         )}
                                                         <span>
@@ -692,6 +719,15 @@ export default function SMSInbox() {
                                                                         {isUnread && (
                                                                             <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white">
                                                                                 Unread
+                                                                            </span>
+                                                                        )}
+                                                                        {isOutbound && msg.via && (
+                                                                            <span className="rounded bg-slate-800 border border-slate-700 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                                                                                {msg.via === "sms-proxy"
+                                                                                    ? `SMS Proxy${msg.sentByName ? ` · ${msg.sentByName}` : ""}`
+                                                                                    : msg.via === "auto-reply"
+                                                                                      ? "Auto-Reply"
+                                                                                      : `Web${msg.sentByName ? ` · ${msg.sentByName}` : ""}`}
                                                                             </span>
                                                                         )}
                                                                         <span className="font-mono text-xs font-semibold text-white">
