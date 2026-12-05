@@ -3,6 +3,7 @@ import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { db, type TenantRole } from "../firebase.js";
 import { getTenantIdParam, getParam, parseRole, requireTenantAdmin, ROLE_RANK } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router({ mergeParams: true });
 
@@ -104,6 +105,16 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         });
 
         await batch.commit();
+        void recordAuditLog({
+            category: "invite",
+            action: "invite.created",
+            summary: `Created invite ${code} (${cleanRole}) for ${tenantName}`,
+            actorUid: uid,
+            tenantId,
+            tenantName,
+            targetId: code,
+            metadata: { role: cleanRole, targetEmail: inviteData.targetEmail }
+        });
 
         res.status(201).json({
             invite: {
@@ -141,6 +152,15 @@ router.delete("/:inviteId", requireTenantAdmin, writeRateLimit, async (req: Requ
         }
 
         await batch.commit();
+        void recordAuditLog({
+            category: "invite",
+            action: "invite.revoked",
+            summary: `Revoked invite ${String(code ?? inviteId)}`,
+            severity: "warning",
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: String(code ?? inviteId)
+        });
         res.status(204).send();
     } catch (error) {
         res.status(400).json({ error: error instanceof Error ? error.message : "Unable to revoke invite." });

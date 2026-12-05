@@ -3,6 +3,7 @@ import { db } from "../firebase.js";
 import { getTenantIdParam, getParam, requireTenantAdmin, requireTenantMember } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 import { validateTwilioPhoneNumber } from "../twilio.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router({ mergeParams: true });
 
@@ -72,6 +73,15 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
             phoneNumbers: updatedNumbers,
             updatedAt: new Date()
         });
+        void recordAuditLog({
+            category: "phone",
+            action: "phone.added",
+            summary: `Added phone number ${cleanNumber} (${cleanLabel})`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: newPhoneItem.id,
+            metadata: { number: cleanNumber, label: cleanLabel, isPrimary: shouldBePrimary }
+        });
 
         res.status(201).json({ phoneNumber: newPhoneItem });
     } catch (error) {
@@ -119,6 +129,15 @@ router.patch("/:phoneId", requireTenantAdmin, writeRateLimit, async (req: Reques
             phoneNumbers: updatedNumbers,
             updatedAt: new Date()
         });
+        void recordAuditLog({
+            category: "phone",
+            action: isPrimary === true ? "phone.primary_changed" : "phone.updated",
+            summary: `Updated phone number ${updatedNumbers[targetIndex].number}`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: phoneId,
+            metadata: { number: updatedNumbers[targetIndex].number, label, isPrimary }
+        });
 
         res.json({ phoneNumber: updatedNumbers[targetIndex] });
     } catch (error) {
@@ -156,6 +175,15 @@ router.delete("/:phoneId", requireTenantAdmin, writeRateLimit, async (req: Reque
         await tenantRef.update({
             phoneNumbers: remaining,
             updatedAt: new Date()
+        });
+        void recordAuditLog({
+            category: "phone",
+            action: "phone.removed",
+            summary: `Removed phone number from organization`,
+            severity: "warning",
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: phoneId
         });
 
         res.status(204).send();

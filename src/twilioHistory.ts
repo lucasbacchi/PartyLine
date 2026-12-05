@@ -1,5 +1,6 @@
 import type { User } from "firebase/auth";
 import { getFirebaseAppCheckToken } from "./firebase";
+import { getApiBaseUrl } from "./utils/apiUrl";
 
 export type TwilioCallHistoryItem = {
     sid: string;
@@ -35,8 +36,6 @@ type HistoryResponse = {
     error?: string;
 };
 
-const apiUrl = import.meta.env.VITE_API_URL ?? "https://api.partyline.lucasbacchi.com";
-
 async function requestHistory(
     user: User,
     tenantId: string,
@@ -44,13 +43,16 @@ async function requestHistory(
     signal?: AbortSignal
 ): Promise<HistoryResponse> {
     const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
-    const response = await fetch(`${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}/${resource}?limit=50`, {
-        headers: {
-            Authorization: `Bearer ${idToken}`,
-            "X-Firebase-AppCheck": appCheckToken
-        },
-        signal
-    });
+    const response = await fetch(
+        `${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}/${resource}?limit=50`,
+        {
+            headers: {
+                Authorization: `Bearer ${idToken}`,
+                "X-Firebase-AppCheck": appCheckToken
+            },
+            signal
+        }
+    );
     const body = (await response.json()) as HistoryResponse;
     if (!response.ok) {
         throw new Error(body.error ?? `Unable to load ${resource} from Twilio.`);
@@ -85,7 +87,7 @@ export async function sendTwilioText(
     bodyText: string
 ): Promise<TwilioTextHistoryItem> {
     const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
-    const response = await fetch(`${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}/texts`, {
+    const response = await fetch(`${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}/texts`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
@@ -109,7 +111,7 @@ export async function initiateTwilioCall(
     memberPhone?: string
 ): Promise<{ sid: string; status: string }> {
     const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
-    const response = await fetch(`${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}/calls`, {
+    const response = await fetch(`${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}/calls`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
@@ -135,7 +137,7 @@ export type TwilioVoiceTokenResponse = {
 
 export async function fetchTwilioVoiceToken(user: User, tenantId: string): Promise<TwilioVoiceTokenResponse> {
     const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
-    const response = await fetch(`${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}/voice/token`, {
+    const response = await fetch(`${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}/voice/token`, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
@@ -164,7 +166,7 @@ export async function startAdHocCallRecording(
 ): Promise<{ sid: string; status: string }> {
     const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
     const response = await fetch(
-        `${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}/calls/${encodeURIComponent(callSid)}/record`,
+        `${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}/calls/${encodeURIComponent(callSid)}/record`,
         {
             method: "POST",
             headers: {
@@ -189,7 +191,7 @@ export async function stopAdHocCallRecording(
 ): Promise<{ sid: string; status: string }> {
     const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
     const response = await fetch(
-        `${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}/calls/${encodeURIComponent(callSid)}/recordings/${encodeURIComponent(recordingSid)}/stop`,
+        `${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}/calls/${encodeURIComponent(callSid)}/recordings/${encodeURIComponent(recordingSid)}/stop`,
         {
             method: "POST",
             headers: {

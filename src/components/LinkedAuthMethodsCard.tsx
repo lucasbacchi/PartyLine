@@ -22,6 +22,7 @@ import { IconCheckCircle, IconMail, IconPhone, IconShield } from "./Icons";
 import { formatPhoneDisplay, normalizePhoneNumber } from "../utils/phone";
 import { formatFirebaseAuthError } from "../utils/authErrors";
 import { checkAccountAvailability, reconcileAuthSession, type ConflictSummary } from "../utils/userAuthApi";
+import { logClientAuditEvent } from "../utils/auditClient";
 
 type LinkedAuthMethodsCardProps = {
     prefillPhone?: string;
@@ -110,6 +111,13 @@ export default function LinkedAuthMethodsCard({
             await linkWithPopup(user, new GoogleAuthProvider());
             await reconcileAuthSession(user, { mode: "signin" });
             await refreshAuthUser();
+            void logClientAuditEvent(user, {
+                category: "account",
+                action: "account.provider_linked",
+                summary: "Linked Google sign-in to account",
+                targetId: user.uid,
+                metadata: { providerId: "google.com" }
+            });
             onShowToast("Google account linked! You can now sign in with Google.");
         } catch (err) {
             const code = err && typeof err === "object" && "code" in err ? String(err.code) : "";
@@ -141,6 +149,14 @@ export default function LinkedAuthMethodsCard({
         try {
             await unlink(user, providerId);
             await refreshAuthUser();
+            void logClientAuditEvent(user, {
+                category: "account",
+                action: "account.provider_unlinked",
+                summary: `Unlinked ${label} sign-in from account`,
+                severity: "warning",
+                targetId: user.uid,
+                metadata: { providerId }
+            });
             onShowToast(`${label} has been unlinked from your account.`);
         } catch (err) {
             setErrorMessage(formatFirebaseAuthError(err, `Unable to unlink ${label}.`));
@@ -199,6 +215,13 @@ export default function LinkedAuthMethodsCard({
             }
             await reconcileAuthSession(user, { mode: "signin", email: cleanEmail });
             await refreshAuthUser();
+            void logClientAuditEvent(user, {
+                category: "account",
+                action: "account.provider_linked",
+                summary: `Enabled Email & Password login (${cleanEmail})`,
+                targetId: user.uid,
+                metadata: { providerId: "password", email: cleanEmail }
+            });
 
             setShowPasswordSetup(false);
             setSetupPassword("");
@@ -258,6 +281,12 @@ export default function LinkedAuthMethodsCard({
             setCurrentPasswordForReauth("");
             setNewPassword("");
             setConfirmNewPassword("");
+            void logClientAuditEvent(user, {
+                category: "account",
+                action: "account.password_changed",
+                summary: "Updated account password",
+                targetId: user.uid
+            });
             onShowToast("Password updated successfully.");
         } catch (err) {
             setErrorMessage(
@@ -306,6 +335,13 @@ export default function LinkedAuthMethodsCard({
 
             setShowChangeEmail(false);
             setNewEmailInput("");
+            void logClientAuditEvent(user, {
+                category: "account",
+                action: "account.email_change_requested",
+                summary: `Requested email change verification to ${cleanEmail}`,
+                targetId: user.uid,
+                metadata: { newEmail: cleanEmail }
+            });
             onShowToast(`Verification link sent to ${cleanEmail}. Click it to complete your email change.`);
         } catch (err) {
             setErrorMessage(formatFirebaseAuthError(err, "Unable to initiate email update."));
@@ -410,6 +446,13 @@ export default function LinkedAuthMethodsCard({
 
             await updateUserProfile({ phoneNumber: pendingNormalizedPhone });
             await refreshAuthUser();
+            void logClientAuditEvent(user, {
+                category: "account",
+                action: "account.provider_linked",
+                summary: `Verified & linked phone number ${pendingNormalizedPhone} for SMS sign-in`,
+                targetId: user.uid,
+                metadata: { providerId: "phone", phoneNumber: pendingNormalizedPhone }
+            });
 
             setShowPhoneForm(false);
             setPhoneOtpStep(false);

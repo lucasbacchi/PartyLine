@@ -3,6 +3,7 @@ import { auth, db } from "./firebase.js";
 import { isEventCurrentlyActive } from "./routes/events.js";
 import { getTwilioClient } from "./twilio.js";
 import { normalizePhoneNumber } from "./utils/phone.js";
+import { recordAuditLog } from "./auditLog.js";
 
 const SESSION_STALE_MS = 4 * 60 * 60 * 1000; // 4 hours
 const CONCURRENT_CALLER_WINDOW_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -257,6 +258,17 @@ export async function maybeSendHostOnboardingSms(params: {
         to: normalized,
         body: welcomeBody,
         tenantId: params.tenantId
+    });
+    void recordAuditLog({
+        category: "twilio",
+        action: "sms.host_onboarding",
+        summary: `Sent first-time PartyLine host onboarding SMS to ${normalized}`,
+        actorUid: params.hostUid,
+        tenantId: params.tenantId,
+        tenantName: cleanOrg,
+        targetId: sent.sid,
+        source: "twilio-webhook",
+        metadata: { hostPhone: normalized, orgNumber: params.orgNumber }
     });
 
     const now = new Date();
@@ -699,6 +711,25 @@ export async function handleHostProxySms(params: {
         proxiedFromHostName: session.hostName ?? "On-Duty Host",
         proxiedFromHostPhone: params.hostPhone,
         receivedAt: now
+    });
+    void recordAuditLog({
+        category: "twilio",
+        action: "sms.proxy_outbound",
+        summary: `Host ${session.hostName ?? params.hostPhone} replied via SMS proxy → ${chosenTarget.phone}`,
+        actorUid: session.hostUid,
+        actorName: session.hostName,
+        tenantId: params.tenantId,
+        tenantName: params.tenantName,
+        targetId: sent.sid,
+        source: "twilio-webhook",
+        metadata: {
+            from: params.orgNumber,
+            to: chosenTarget.phone,
+            slot: chosenTarget.slot,
+            hostPhone: params.hostPhone,
+            eventId: session.activeEventId,
+            bodyPreview: outboundText.slice(0, 160)
+        }
     });
 
     // Update target's lastOutboundAt timestamp

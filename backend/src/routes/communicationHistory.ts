@@ -12,6 +12,7 @@ import {
 } from "../twilio.js";
 import { prepareExternalOutboundSms, resolveActiveEventAndHost, syncWebReplyToHostSms } from "../smsProxy.js";
 import { normalizePhoneNumber } from "../utils/phone.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router({ mergeParams: true });
 
@@ -360,6 +361,17 @@ router.post("/texts", requireTenantNonViewer, writeRateLimit, async (req: Reques
             sentByName: senderName,
             receivedAt: new Date()
         });
+        void recordAuditLog({
+            category: "twilio",
+            action: "sms.outbound_web",
+            summary: `${senderName} sent SMS via Web Inbox → ${cleanTo}`,
+            actorUid: senderUid ?? null,
+            actorName: senderName,
+            tenantId,
+            tenantName,
+            targetId: sent.sid,
+            metadata: { from: sent.from, to: sent.to, bodyPreview: cleanBody.slice(0, 160) }
+        });
 
         // Sync online reply to the active host's SMS thread so all histories stay intact
         const activeEvent = await resolveActiveEventAndHost(tenantId).catch(() => null);
@@ -455,6 +467,15 @@ router.post("/calls", requireTenantNonViewer, writeRateLimit, async (req: Reques
             direction: "outbound-dial",
             tenantId,
             receivedAt: new Date()
+        });
+        void recordAuditLog({
+            category: "twilio",
+            action: "call.outbound_bridge",
+            summary: `Initiated outbound bridge call ${senderNumber} → ${cleanTo} (host ${cleanMemberPhone})`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: call.sid,
+            metadata: { from: senderNumber, to: cleanTo, memberPhone: cleanMemberPhone, status: call.status }
         });
 
         res.status(201).json({

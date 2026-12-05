@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { getTwilioClient, validateTwilioPhoneNumber } from "../twilio.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 import { db } from "../firebase.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router();
 
@@ -117,6 +118,16 @@ router.post("/provision-number", writeRateLimit, async (req: Request, res: Respo
                 });
             }
         }
+
+        void recordAuditLog({
+            category: "phone",
+            action: "twilio.number_provisioned",
+            summary: `Provisioned Twilio number ${cleanNumber} (${cleanLabel})`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId: typeof tenantId === "string" && tenantId.trim() ? tenantId.trim() : null,
+            targetId: purchased.sid,
+            metadata: { phoneNumber: cleanNumber, label: cleanLabel }
+        });
 
         res.status(201).json({
             success: true,

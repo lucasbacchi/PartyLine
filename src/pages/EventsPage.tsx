@@ -3,6 +3,7 @@ import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
 import { useApp, type OrgMember } from "../context/AppContext";
 import { db } from "../firebase";
+import { logClientAuditEvent } from "../utils/auditClient";
 import { collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc } from "firebase/firestore";
 import { Link } from "react-router";
 import {
@@ -204,7 +205,7 @@ const statusStyle: Record<Status, string> = {
 };
 
 export default function EventsPage() {
-    const { currentTenant, members } = useApp();
+    const { currentTenant, members, user } = useApp();
     const [events, setEvents] = useState<Event[]>([]);
     const [filter, setFilter] = useState<Filter>("all");
     const [viewMode, setViewMode] = useState<ViewMode>("list");
@@ -308,9 +309,27 @@ export default function EventsPage() {
         if (id) {
             const eventDocRef = doc(db, "tenants", currentTenant.id, "events", id);
             await updateDoc(eventDocRef, eventData);
+            void logClientAuditEvent(user, {
+                category: "event",
+                action: "event.updated",
+                summary: `Updated event "${data.title}"`,
+                tenantId: currentTenant.id,
+                tenantName: currentTenant.name,
+                targetId: id,
+                metadata: { title: data.title, primaryName: data.primaryName }
+            });
         } else {
             const eventsRef = collection(db, "tenants", currentTenant.id, "events");
-            await addDoc(eventsRef, { ...eventData, createdAt: new Date() });
+            const added = await addDoc(eventsRef, { ...eventData, createdAt: new Date() });
+            void logClientAuditEvent(user, {
+                category: "event",
+                action: "event.created",
+                summary: `Scheduled event "${data.title}"`,
+                tenantId: currentTenant.id,
+                tenantName: currentTenant.name,
+                targetId: added.id,
+                metadata: { title: data.title, primaryName: data.primaryName }
+            });
         }
         setFormTarget(null);
     }
@@ -320,8 +339,18 @@ export default function EventsPage() {
         if (!currentTenant?.id) return;
         if (!window.confirm("Delete this event from the database?")) return;
 
+        const targetEvent = events.find((e) => e.id === id);
         const eventDocRef = doc(db, "tenants", currentTenant.id, "events", id);
         await deleteDoc(eventDocRef);
+        void logClientAuditEvent(user, {
+            category: "event",
+            action: "event.deleted",
+            summary: `Deleted event "${targetEvent?.title || id}"`,
+            severity: "warning",
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: id
+        });
         setFormTarget(null);
     }
 

@@ -1,7 +1,17 @@
 import { useState, useRef, useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useApp } from "../context/AppContext";
-import { IconBell, IconBuilding, IconCog, IconPhone, IconPlus, IconUsers, IconCalendar, IconUser } from "./Icons";
+import {
+    IconBell,
+    IconBuilding,
+    IconCog,
+    IconFileText,
+    IconPhone,
+    IconPlus,
+    IconUsers,
+    IconCalendar,
+    IconUser
+} from "./Icons";
 import { signOut } from "firebase/auth";
 import { auth } from "../firebase";
 
@@ -330,6 +340,14 @@ export default function Navbar() {
                                         >
                                             <IconPhone className="h-4 w-4 text-slate-400" />
                                             System Debug
+                                        </Link>
+                                        <Link
+                                            to="/admin/audit"
+                                            onClick={() => setIsUserMenuOpen(false)}
+                                            className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+                                        >
+                                            <IconFileText className="h-4 w-4 text-slate-400" />
+                                            Audit Logs
                                         </Link>
                                     </div>
                                     <div className="border-t border-slate-800 pt-1">

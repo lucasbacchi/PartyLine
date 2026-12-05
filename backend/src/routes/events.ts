@@ -3,6 +3,7 @@ import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { db } from "../firebase.js";
 import { getTenantIdParam, getParam, requireTenantAdmin, requireTenantMember } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router({ mergeParams: true });
 
@@ -238,6 +239,15 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         };
 
         const docRef = await db.collection("tenants").doc(tenantId).collection("events").add(eventData);
+        void recordAuditLog({
+            category: "event",
+            action: "event.created",
+            summary: `Created event "${eventData.title}"`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: docRef.id,
+            metadata: { title: eventData.title, start: startDate.toISOString(), end: endDate.toISOString() }
+        });
 
         res.status(201).json({
             event: {
@@ -328,6 +338,15 @@ router.patch("/:eventId", requireTenantAdmin, writeRateLimit, async (req: Reques
         }
 
         await eventRef.update(updates);
+        void recordAuditLog({
+            category: "event",
+            action: "event.updated",
+            summary: `Updated event "${String(updates.title ?? existing.data()?.title ?? eventId)}"`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: eventId,
+            metadata: { updatedFields: Object.keys(updates).filter((k) => k !== "updatedAt") }
+        });
 
         const updated = await eventRef.get();
         const data = updated.data()!;
@@ -358,6 +377,15 @@ router.delete("/:eventId", requireTenantAdmin, writeRateLimit, async (req: Reque
         }
 
         await eventRef.delete();
+        void recordAuditLog({
+            category: "event",
+            action: "event.deleted",
+            summary: `Deleted event "${String(existing.data()?.title ?? eventId)}"`,
+            severity: "warning",
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: eventId
+        });
         res.status(204).send();
     } catch (error) {
         res.status(400).json({ error: error instanceof Error ? error.message : "Unable to delete event." });

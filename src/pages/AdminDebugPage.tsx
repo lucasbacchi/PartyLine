@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
 import { auth, getFirebaseAppCheckToken } from "../firebase";
+import { getApiBaseUrl } from "../utils/apiUrl";
 import { IconShield, IconPhone } from "../components/Icons";
 
 export function meta() {
@@ -19,11 +20,9 @@ export function meta() {
 type ServiceGroup = Record<string, "ok" | "error">;
 type StatusResponse = { status: string; services: { firebase: ServiceGroup; twilio: ServiceGroup } };
 
-const apiUrl = import.meta.env.VITE_API_URL ?? "https://api.partyline.lucasbacchi.com";
-
 async function adminRequest(user: User, path: string, init?: RequestInit): Promise<Response> {
     const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
-    return fetch(`${apiUrl}${path}`, {
+    return fetch(`${getApiBaseUrl()}${path}`, {
         ...init,
         headers: {
             "Content-Type": "application/json",
@@ -171,15 +170,23 @@ export default function AdminDebugPage() {
 
             {/* Header */}
             <div className="border-b border-slate-800 bg-slate-900/40">
-                <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-                    <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-400">
-                        <IconShield className="h-4 w-4" />
-                        <span>System Diagnostics</span>
+                <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-400">
+                            <IconShield className="h-4 w-4" />
+                            <span>System Diagnostics</span>
+                        </div>
+                        <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-white">System Debug</h1>
+                        <p className="mt-1 text-sm text-slate-400">
+                            Live Firebase services status and direct Twilio telephony test suite.
+                        </p>
                     </div>
-                    <h1 className="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-white">System Debug</h1>
-                    <p className="mt-1 text-sm text-slate-400">
-                        Live Firebase services status and direct Twilio telephony test suite.
-                    </p>
+                    <Link
+                        to="/admin/audit"
+                        className="self-start sm:self-auto rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 transition"
+                    >
+                        View Audit Logs
+                    </Link>
                 </div>
             </div>
 

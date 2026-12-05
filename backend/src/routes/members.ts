@@ -12,6 +12,7 @@ import {
 } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 import { normalizePhoneNumber } from "../utils/phone.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router({ mergeParams: true });
 
@@ -147,6 +148,16 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         batch.set(userDocRef, userDocPayload, { merge: true });
 
         await batch.commit();
+        void recordAuditLog({
+            category: "member",
+            action: "member.added",
+            summary: `Added member ${memberData.displayName} (${cleanRole}) to ${tenantName}`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            tenantName,
+            targetId: targetUid,
+            metadata: { role: cleanRole, email: memberData.email, phoneNumber: memberData.phoneNumber }
+        });
 
         res.status(201).json({ member: memberData });
     } catch (error) {
@@ -257,6 +268,18 @@ router.patch("/:uid", requireTenantAdmin, writeRateLimit, async (req: Request, r
         await batch.commit();
 
         const updated = await memberRef.get();
+        void recordAuditLog({
+            category: "member",
+            action: updates.role ? "member.role_changed" : "member.updated",
+            summary: `Updated member ${String(updated.data()?.displayName ?? uid)}`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            targetId: uid,
+            metadata: {
+                updatedFields: Object.keys(updates).filter((k) => k !== "updatedAt"),
+                role: updates.role ?? null
+            }
+        });
         res.json({ member: { uid, ...updated.data() } });
     } catch (error) {
         res.status(400).json({ error: error instanceof Error ? error.message : "Unable to update member." });
@@ -325,6 +348,18 @@ router.delete("/:uid", writeRateLimit, async (req: Request, res: Response) => {
         batch.delete(userMembershipRef);
 
         await batch.commit();
+        void recordAuditLog({
+            category: "member",
+            action: requesterUid === targetUid ? "member.left" : "member.removed",
+            summary:
+                requesterUid === targetUid
+                    ? `Member ${String(targetData.displayName ?? targetUid)} left organization`
+                    : `Removed member ${String(targetData.displayName ?? targetUid)} from organization`,
+            severity: "warning",
+            actorUid: requesterUid,
+            tenantId,
+            targetId: targetUid
+        });
 
         res.status(204).send();
     } catch (error) {

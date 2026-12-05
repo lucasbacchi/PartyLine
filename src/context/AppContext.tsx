@@ -15,10 +15,10 @@ import {
 import { db, getFirebaseAppCheckToken } from "../firebase";
 import { useUser, type UserProfile } from "./UserContext";
 import { normalizePhoneNumber } from "../utils/phone";
+import { logClientAuditEvent } from "../utils/auditClient";
 import type { User } from "firebase/auth";
 import { fetchTwilioTexts, type TwilioTextHistoryItem } from "../twilioHistory";
-
-const apiUrl = import.meta.env.VITE_API_URL ?? "https://api.partyline.lucasbacchi.com";
+import { getApiBaseUrl } from "../utils/apiUrl";
 
 export type TenantRole = "owner" | "admin" | "member" | "viewer";
 
@@ -502,6 +502,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         await batch.commit();
+        void logClientAuditEvent(user, {
+            category: "organization",
+            action: "org.created",
+            summary: `Created organization "${cleanName}"`,
+            tenantId,
+            tenantName: cleanName,
+            targetId: tenantId
+        });
 
         switchTenant(tenantId);
         return tenantId;
@@ -528,6 +536,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             },
             updatedAt: new Date()
         });
+        void logClientAuditEvent(user, {
+            category: "organization",
+            action: "org.settings_updated",
+            summary: `Updated settings for "${currentTenant.name}" (${Object.keys(newSettings).join(", ")})`,
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: currentTenant.id,
+            metadata: { changedKeys: Object.keys(newSettings) }
+        });
     };
 
     // 8. Add phone number in Firestore
@@ -553,6 +570,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             phoneNumbers: updatedNumbers,
             updatedAt: new Date()
         });
+        void logClientAuditEvent(user, {
+            category: "phone",
+            action: "phone.added",
+            summary: `Added phone number ${newItem.number} (${newItem.label})`,
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: newItem.id,
+            metadata: { number: newItem.number, label: newItem.label, isPrimary: newItem.isPrimary }
+        });
     };
 
     // 9. Remove phone number in Firestore
@@ -570,6 +596,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             phoneNumbers: remaining,
             updatedAt: new Date()
         });
+        void logClientAuditEvent(user, {
+            category: "phone",
+            action: "phone.removed",
+            summary: `Removed phone number from "${currentTenant.name}"`,
+            severity: "warning",
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: id
+        });
     };
 
     // 10. Set primary phone number
@@ -586,6 +621,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         await updateDoc(tenantDocRef, {
             phoneNumbers: updatedNumbers,
             updatedAt: new Date()
+        });
+        void logClientAuditEvent(user, {
+            category: "phone",
+            action: "phone.primary_changed",
+            summary: `Changed primary phone number for "${currentTenant.name}"`,
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: id
         });
     };
 
@@ -623,6 +666,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         const memberDocRef = doc(db, "tenants", currentTenant.id, "members", memberUid);
         await setDoc(memberDocRef, memberData);
+        void logClientAuditEvent(user, {
+            category: "member",
+            action: "member.added",
+            summary: `Added member ${memberData.displayName} (${memberData.role}) to "${currentTenant.name}"`,
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: memberUid,
+            metadata: { role: memberData.role, email: memberData.email }
+        });
     };
 
     // 12. Update member details (name, phone, role, active)
@@ -665,6 +717,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         await updateDoc(memberDocRef, dataToUpdate);
+        void logClientAuditEvent(user, {
+            category: "member",
+            action: updates.role ? "member.role_changed" : "member.updated",
+            summary: `Updated member ${targetMember?.displayName || uid} in "${currentTenant.name}"`,
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: uid,
+            metadata: { updatedFields: Object.keys(updates), role: updates.role ?? null }
+        });
 
         // If role changed, update user's personal membership reference
         if (updates.role !== undefined) {
@@ -705,6 +766,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         const memberDocRef = doc(db, "tenants", currentTenant.id, "members", uid);
         await deleteDoc(memberDocRef);
+        void logClientAuditEvent(user, {
+            category: "member",
+            action: "member.removed",
+            summary: `Removed member ${targetMember?.displayName || uid} from "${currentTenant.name}"`,
+            severity: "warning",
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: uid
+        });
 
         const userMembershipRef = doc(db, "users", uid, "memberships", currentTenant.id);
         deleteDoc(userMembershipRef).catch(() => {});
@@ -750,6 +820,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         batch.set(globalRef, { inviteId: inviteDocRef.id, ...inviteData });
 
         await batch.commit();
+        void logClientAuditEvent(user, {
+            category: "invite",
+            action: "invite.created",
+            summary: `Created invite ${code} (${role}) for "${currentTenant.name}"`,
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: code,
+            metadata: { role }
+        });
         return code;
     };
 
@@ -760,6 +839,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const invite = invites.find((i) => i.id === inviteId);
         const inviteDocRef = doc(db, "tenants", currentTenant.id, "invites", inviteId);
         await deleteDoc(inviteDocRef);
+        void logClientAuditEvent(user, {
+            category: "invite",
+            action: "invite.revoked",
+            summary: `Revoked invite ${invite?.code || inviteId} for "${currentTenant.name}"`,
+            severity: "warning",
+            tenantId: currentTenant.id,
+            tenantName: currentTenant.name,
+            targetId: invite?.code || inviteId
+        });
 
         if (invite?.code) {
             deleteDoc(doc(db, "invites", invite.code)).catch(() => {});
@@ -830,6 +918,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
 
         await batch.commit();
+        void logClientAuditEvent(user, {
+            category: "invite",
+            action: "invite.joined",
+            summary: `Joined "${tenantName}" via code ${cleanCode} (${assignedRole})`,
+            tenantId,
+            tenantName,
+            targetId: cleanCode,
+            metadata: { role: assignedRole }
+        });
 
         switchTenant(tenantId);
         return true;
@@ -844,6 +941,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         const userMembershipRef = doc(db, "users", user.uid, "memberships", tenantId);
         await deleteDoc(userMembershipRef);
+        void logClientAuditEvent(user, {
+            category: "member",
+            action: "member.left",
+            summary: `Left organization (${tenantId})`,
+            severity: "warning",
+            tenantId,
+            targetId: user.uid
+        });
 
         if (currentTenant?.id === tenantId) {
             const remaining = tenants.filter((t) => t.id !== tenantId);
@@ -859,7 +964,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const softDeleteTenant = async (tenantId: string) => {
         if (!user) return;
         const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
-        const res = await fetch(`${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}`, {
+        const res = await fetch(`${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}`, {
             method: "DELETE",
             headers: {
                 Authorization: `Bearer ${idToken}`,
@@ -904,7 +1009,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const restoreTenant = async (tenantId: string) => {
         if (!user) return;
         const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
-        const res = await fetch(`${apiUrl}/api/tenants/${encodeURIComponent(tenantId)}/restore`, {
+        const res = await fetch(`${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}/restore`, {
             method: "POST",
             headers: {
                 Authorization: `Bearer ${idToken}`,
@@ -942,7 +1047,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!user) return [];
         try {
             const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
-            const res = await fetch(`${apiUrl}/api/tenants?includeDeleted=true`, {
+            const res = await fetch(`${getApiBaseUrl()}/api/tenants?includeDeleted=true`, {
                 headers: {
                     Authorization: `Bearer ${idToken}`,
                     "X-Firebase-AppCheck": appCheckToken

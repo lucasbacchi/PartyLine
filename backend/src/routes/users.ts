@@ -5,6 +5,7 @@ import { auth, db, type TenantRole } from "../firebase.js";
 import { getUidParam, ROLE_RANK } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 import { normalizePhoneNumber } from "../utils/phone.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router();
 
@@ -389,6 +390,29 @@ router.post("/reconcile-auth", writeRateLimit, async (req: Request, res: Respons
         });
 
         const freshAuth = await auth.getUser(uid).catch(() => authUser);
+        if (!hasInitializedUserDoc) {
+            void recordAuditLog({
+                category: "account",
+                action: "account.created",
+                summary: `New user account initialized (${resolvedEmail || resolvedPhone || uid})`,
+                actorUid: uid,
+                actorEmail: resolvedEmail || null,
+                actorName: resolvedName || null,
+                targetId: uid,
+                metadata: { providers: providerIds, phoneNumber: resolvedPhone || null }
+            });
+        } else if (mode === "signin") {
+            void recordAuditLog({
+                category: "account",
+                action: "account.signin",
+                summary: `User signed in (${resolvedEmail || resolvedPhone || uid})`,
+                actorUid: uid,
+                actorEmail: resolvedEmail || null,
+                actorName: resolvedName || null,
+                targetId: uid,
+                metadata: { providers: providerIds }
+            });
+        }
         res.json({
             status: "ok",
             isNewUser: !hasInitializedUserDoc,
@@ -422,6 +446,13 @@ router.post("/cancel-temp-account", writeRateLimit, async (_req: Request, res: R
             await userDoc.ref.delete().catch(() => {});
         }
         await auth.deleteUser(uid);
+        void recordAuditLog({
+            category: "account",
+            action: "account.temp_discarded",
+            summary: `Discarded temporary unonboarded auth stub (${uid})`,
+            actorUid: uid,
+            targetId: uid
+        });
         res.json({ deleted: true });
     } catch (error) {
         console.error("Failed to cancel temp account", error);
@@ -737,6 +768,22 @@ router.post("/merge-accounts", writeRateLimit, async (req: Request, res: Respons
         });
 
         const updatedSurvivingAuth = await auth.getUser(survivingUid);
+        void recordAuditLog({
+            category: "account",
+            action: "account.merged",
+            summary: `Merged duplicate account ${retiredUid} into ${survivingUid} (${mergedEmail || mergedPhone || survivingUid})`,
+            severity: "warning",
+            actorUid: survivingUid,
+            actorEmail: mergedEmail || null,
+            actorName: mergedName || null,
+            targetId: survivingUid,
+            metadata: {
+                survivingUid,
+                retiredUid,
+                migratedMemberships: retiredMemberships.size,
+                migratedOwnedTenants: retiredOwned.size
+            }
+        });
         res.json({
             success: true,
             survivingUid,
@@ -910,6 +957,18 @@ router.patch("/me", writeRateLimit, async (req: Request, res: Response) => {
 
         await db.collection("users").doc(uid).set(firestoreUpdates, { merge: true });
         await syncUserFieldsToMemberships(uid, memberSync);
+
+        const changedFields = Object.keys(req.body ?? {}).filter((k) => k !== "webStatus");
+        if (changedFields.length > 0) {
+            void recordAuditLog({
+                category: "account",
+                action: "account.profile_updated",
+                summary: `Updated profile (${changedFields.join(", ")})`,
+                actorUid: uid,
+                targetId: uid,
+                metadata: { changedFields }
+            });
+        }
 
         const [updatedDoc, updatedAuth] = await Promise.all([
             db.collection("users").doc(uid).get(),

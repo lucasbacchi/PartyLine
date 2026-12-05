@@ -17,5 +17,6 @@ export default [
     route("opt-out", "pages/OptOutPage.tsx"),
     route("contact", "pages/ContactPage.tsx"),
     route("admin/debug", "pages/AdminDebugPage.tsx"),
+    route("admin/audit", "pages/AdminAuditPage.tsx"),
     route("*?", "pages/404Page.tsx")
 ] satisfies RouteConfig;

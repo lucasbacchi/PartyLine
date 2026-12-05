@@ -9,6 +9,7 @@ import {
 } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 import { normalizePhoneNumber } from "../utils/phone.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router();
 
@@ -194,6 +195,15 @@ router.post("/", writeRateLimit, async (req: Request, res: Response) => {
         });
 
         await batch.commit();
+        void recordAuditLog({
+            category: "organization",
+            action: "org.created",
+            summary: `Created organization "${trimmedName}"`,
+            actorUid: uid,
+            tenantId,
+            tenantName: trimmedName,
+            targetId: tenantId
+        });
 
         res.status(201).json({
             tenant: {
@@ -290,6 +300,16 @@ router.patch("/:tenantId", requireTenantAdmin, writeRateLimit, async (req: Reque
         }
 
         const updatedDoc = await db.collection("tenants").doc(tenantId).get();
+        void recordAuditLog({
+            category: "organization",
+            action: "org.updated",
+            summary: `Updated organization "${String(updatedDoc.data()?.name ?? tenantId)}"`,
+            actorUid: res.locals.user?.uid ?? null,
+            tenantId,
+            tenantName: typeof updatedDoc.data()?.name === "string" ? updatedDoc.data()!.name : null,
+            targetId: tenantId,
+            metadata: { updatedName: updates.name ?? null, updatedSettings: Boolean(settings) }
+        });
         res.json({
             tenant: {
                 id: updatedDoc.id,
@@ -439,6 +459,16 @@ router.delete("/:tenantId", requireTenantOwner, writeRateLimit, async (req: Requ
         }
 
         await commitBatchedUpdates(operations);
+        void recordAuditLog({
+            category: "organization",
+            action: "org.soft_deleted",
+            summary: `Soft-deleted organization "${String(tenantData.name ?? tenantId)}"`,
+            severity: "warning",
+            actorUid: uid,
+            tenantId,
+            tenantName: typeof tenantData.name === "string" ? tenantData.name : null,
+            targetId: tenantId
+        });
 
         res.json({
             success: true,
@@ -600,6 +630,15 @@ router.post("/:tenantId/restore", writeRateLimit, async (req: Request, res: Resp
         }
 
         await commitBatchedUpdates(operations);
+        void recordAuditLog({
+            category: "organization",
+            action: "org.restored",
+            summary: `Restored organization "${String(tenantData.name ?? tenantId)}"`,
+            actorUid: uid,
+            tenantId,
+            tenantName: typeof tenantData.name === "string" ? tenantData.name : null,
+            targetId: tenantId
+        });
 
         res.json({
             success: true,

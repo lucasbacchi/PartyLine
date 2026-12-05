@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { auth, db, type TenantRole } from "../firebase.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
+import { recordAuditLog } from "../auditLog.js";
 
 const router = Router();
 
@@ -106,6 +107,18 @@ router.post("/join", writeRateLimit, async (req: Request, res: Response) => {
         });
 
         await batch.commit();
+        void recordAuditLog({
+            category: "invite",
+            action: "invite.joined",
+            summary: `${memberData.displayName} joined ${String(tenantData.name)} via invite ${cleanCode} (${assignedRole})`,
+            actorUid: uid,
+            actorEmail: memberData.email || null,
+            actorName: memberData.displayName || null,
+            tenantId,
+            tenantName: String(tenantData.name ?? ""),
+            targetId: cleanCode,
+            metadata: { role: assignedRole }
+        });
 
         res.json({
             success: true,

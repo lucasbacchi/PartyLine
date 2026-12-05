@@ -1,7 +1,6 @@
 import type { User } from "firebase/auth";
 import { getFirebaseAppCheckToken } from "../firebase";
-
-const apiUrl = import.meta.env.VITE_API_URL ?? "https://api.partyline.lucasbacchi.com";
+import { getApiBaseUrl } from "./apiUrl";
 
 export type ConflictSummary = {
     maskedEmail: string | null;
@@ -57,7 +56,7 @@ export async function reconcileAuthSession(
     }
 ): Promise<ReconcileAuthResponse> {
     const headers = await getAuthHeaders(user);
-    const res = await fetch(`${apiUrl}/api/users/reconcile-auth`, {
+    const res = await fetch(`${getApiBaseUrl()}/api/users/reconcile-auth`, {
         method: "POST",
         headers,
         body: JSON.stringify(params)
@@ -80,7 +79,7 @@ export async function checkAccountAvailability(
     normalizedPhone: string | null;
 }> {
     const headers = await getAuthHeaders(user);
-    const res = await fetch(`${apiUrl}/api/users/check-availability`, {
+    const res = await fetch(`${getApiBaseUrl()}/api/users/check-availability`, {
         method: "POST",
         headers,
         body: JSON.stringify(params)
@@ -103,7 +102,7 @@ export async function mergeVerifiedAccounts(
     switchedAccount: boolean;
 }> {
     const headers = await getAuthHeaders(currentUser);
-    const res = await fetch(`${apiUrl}/api/users/merge-accounts`, {
+    const res = await fetch(`${getApiBaseUrl()}/api/users/merge-accounts`, {
         method: "POST",
         headers,
         body: JSON.stringify({ otherIdToken, preferKeep })
@@ -117,7 +116,7 @@ export async function mergeVerifiedAccounts(
 
 export async function cancelTempAccount(user: User): Promise<void> {
     const headers = await getAuthHeaders(user);
-    await fetch(`${apiUrl}/api/users/cancel-temp-account`, {
+    await fetch(`${getApiBaseUrl()}/api/users/cancel-temp-account`, {
         method: "POST",
         headers
     }).catch(() => {});
@@ -128,7 +127,7 @@ export async function patchCurrentUserProfile(
     updates: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
     const headers = await getAuthHeaders(user);
-    const res = await fetch(`${apiUrl}/api/users/me`, {
+    const res = await fetch(`${getApiBaseUrl()}/api/users/me`, {
         method: "PATCH",
         headers,
         body: JSON.stringify(updates)

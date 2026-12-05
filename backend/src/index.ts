@@ -32,6 +32,8 @@ import invitesRouter from "./routes/invites.js";
 import joinRouter from "./routes/join.js";
 import twilioNumbersRouter from "./routes/twilioNumbers.js";
 import communicationHistoryRouter from "./routes/communicationHistory.js";
+import { adminAuditRouter, clientAuditRouter } from "./routes/auditLogs.js";
+import { recordAuditLog } from "./auditLog.js";
 
 const app = express();
 const port = Number(process.env.PORT ?? 8080);
@@ -475,6 +477,22 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
                 eventTitle: activeEvent?.title || null,
                 receivedAt: new Date()
             });
+            await recordAuditLog({
+                category: "twilio",
+                action: "call.inbound",
+                summary: `Inbound call ${from || "Unknown"} → ${to || "Unknown"}${activeEvent?.title ? ` (${activeEvent.title})` : ""}`,
+                tenantId: matchedTenantId || null,
+                targetId: (req.body.CallSid as string) ?? null,
+                source: "twilio-webhook",
+                metadata: {
+                    from,
+                    to,
+                    status: req.body.CallStatus ?? "in-progress",
+                    hasTargets,
+                    eventId: activeEvent?.id ?? null,
+                    eventTitle: activeEvent?.title ?? null
+                }
+            });
         } catch (error) {
             console.error("Unable to record inbound Twilio call", error);
         }
@@ -550,6 +568,15 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
 
     // If call was connected and completed, hang up cleanly
     if (dialStatus === "completed") {
+        void recordAuditLog({
+            category: "twilio",
+            action: "call.dial_completed",
+            summary: `Call answered (${attempt} host): ${caller || "Unknown"} → ${to || "Unknown"}`,
+            tenantId: tenantId || null,
+            targetId: (req.body.CallSid as string) ?? null,
+            source: "twilio-webhook",
+            metadata: { dialStatus, attempt, caller, to, eventId: eventId || null }
+        });
         response.hangup();
         res.type("text/xml").send(response.toString());
         return;
@@ -605,6 +632,16 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
                     `/twilio/webhooks/voice/screen?tenantId=${tenantId}&hostUid=${backupUid || ""}&caller=${encodeURIComponent(caller)}&eventTitle=${encodeURIComponent(eventData.title || "PartyLine Rental")}&role=backup`
                 );
                 dial.number({ url: backupScreenUrl, method: "POST" }, cleanBackup);
+                void recordAuditLog({
+                    category: "twilio",
+                    action: "call.failover_backup",
+                    summary: `Primary host missed (${dialStatus}); rolling over to backup host`,
+                    severity: "warning",
+                    tenantId: tenantId || null,
+                    targetId: (req.body.CallSid as string) ?? null,
+                    source: "twilio-webhook",
+                    metadata: { dialStatus, caller, to, eventId, backupUid: backupUid ?? null }
+                });
 
                 res.type("text/xml").send(response.toString());
                 return;
@@ -640,6 +677,17 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
 
     response.say("We did not receive a message. Thank you for calling. Goodbye.");
     response.hangup();
+
+    void recordAuditLog({
+        category: "twilio",
+        action: "call.routed_to_voicemail",
+        summary: `Call routed to voicemail (${dialStatus || "no-answer"}): ${caller || "Unknown"}`,
+        severity: "warning",
+        tenantId: tenantId || null,
+        targetId: (req.body.CallSid as string) ?? null,
+        source: "twilio-webhook",
+        metadata: { dialStatus, attempt, caller, to, eventId: eventId || null }
+    });
 
     res.type("text/xml").send(response.toString());
 });
@@ -693,6 +741,22 @@ app.post("/twilio/webhooks/voice/recording-status", async (req: Request, res: Re
         };
 
         await db.collection("recordings").doc(recordingSid).set(recordingRecord, { merge: true });
+        void recordAuditLog({
+            category: "twilio",
+            action: `call.${type}_recorded`,
+            summary: `${type === "voicemail" ? "Voicemail" : "Call recording"} saved (${duration}s) from ${caller || "Unknown"}`,
+            tenantId: tenantId || null,
+            targetId: recordingSid,
+            source: "twilio-webhook",
+            metadata: {
+                callSid: callSid || null,
+                duration,
+                type,
+                from: caller || null,
+                to: to || null,
+                eventId: eventId || null
+            }
+        });
 
         // Asynchronously copy recording to Firebase Storage for permanent archival
         if (tenantId) {
@@ -873,6 +937,15 @@ app.post("/twilio/webhooks/voice/outbound", async (req: Request, res: Response) 
                 direction: "outbound-webrtc",
                 tenantId: tenantId || null,
                 receivedAt: new Date()
+            });
+            await recordAuditLog({
+                category: "twilio",
+                action: "call.outbound_webrtc",
+                summary: `Outbound WebRTC call ${callerId} → ${cleanTo}`,
+                tenantId: tenantId || null,
+                targetId: (req.body.CallSid as string) ?? null,
+                source: "twilio-webhook",
+                metadata: { from: callerId, to: cleanTo, clientIdentity: req.body.From ?? null }
             });
         } catch (e) {
             console.error("Failed to log outbound call event", e);
@@ -1096,6 +1169,25 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
             proxyStatus,
             receivedAt: new Date()
         });
+        await recordAuditLog({
+            category: "twilio",
+            action: `sms.${proxyStatus}`,
+            summary: `SMS (${proxyStatus.replaceAll("_", " ")}): ${from || "Unknown"} → ${to || "Unknown"}${proxiedTo ? ` (proxied to ${proxiedTo})` : ""}`,
+            severity: proxyStatus === "proxy_failed" ? "error" : "info",
+            tenantId: matchedTenantId,
+            targetId: (req.body.MessageSid as string) ?? null,
+            source: "twilio-webhook",
+            metadata: {
+                from,
+                to,
+                direction: directionOverride ?? "inbound",
+                isProxyRelay,
+                proxyStatus,
+                proxiedTo,
+                eventId: activeEventId,
+                bodyPreview: body.slice(0, 160)
+            }
+        });
     } catch (error) {
         console.error("Unable to record inbound Twilio SMS", error);
     }
@@ -1148,6 +1240,7 @@ apiRouter.use("/tenants/:tenantId", communicationHistoryRouter);
 apiRouter.use("/tenants", tenantsRouter);
 apiRouter.use("/invites", joinRouter);
 apiRouter.use("/twilio", twilioNumbersRouter);
+apiRouter.use("/audit-logs", clientAuditRouter);
 app.use("/api", apiRouter);
 
 // Root direct mounts for convenience
@@ -1160,12 +1253,14 @@ app.use("/tenants/:tenantId", authenticatedMiddleware, communicationHistoryRoute
 app.use("/tenants", authenticatedMiddleware, tenantsRouter);
 app.use("/invites", authenticatedMiddleware, joinRouter);
 app.use("/twilio", authenticatedMiddleware, twilioNumbersRouter);
+app.use("/audit-logs", authenticatedMiddleware, clientAuditRouter);
 
 const adminApi = express.Router();
 adminApi.use(requireAppCheck);
 adminApi.use(requireFirebaseAuth);
 adminApi.use(requireAdmin);
 adminApi.use(authenticatedRateLimit);
+adminApi.use("/audit-logs", adminAuditRouter);
 
 adminApi.get("/status", async (_req: Request, res: Response) => {
     const [firebase, twilioServices] = await Promise.all([checkFirebaseServices(), checkTwilioServices()]);
