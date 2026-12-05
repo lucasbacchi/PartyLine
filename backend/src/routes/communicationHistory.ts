@@ -55,7 +55,8 @@ function isLegacyProxyMessageBody(body: string): boolean {
         body.startsWith("[PartyLine Voicemail Alert]") ||
         body.startsWith("Welcome to PartyLine (") ||
         body.startsWith("PartyLine Host Commands") ||
-        body.startsWith("↳ ")
+        body.startsWith("↳ ") ||
+        body.startsWith("-> ")
     );
 }
 

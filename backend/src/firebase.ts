@@ -34,23 +34,35 @@ export async function checkFirebaseServices(): Promise<Record<string, "ok" | "er
     };
 }
 
-export async function uploadRecordingToFirebaseStorage(
+export interface ArchivedRecordingResult {
+    url: string;
+    storedInFirebase: boolean;
+}
+
+/**
+ * Fetches a Twilio recording MP3 and archives it to Firebase Storage, returning
+ * whether the file was safely persisted so Twilio's hosted copy can be deleted.
+ */
+export async function archiveRecordingToFirebaseStorage(
     tenantId: string,
     recordingSid: string,
     mp3Url: string,
     authHeader?: string
-): Promise<string> {
+): Promise<ArchivedRecordingResult> {
     try {
-        const fetchOptions: RequestInit = {};
+        const fetchOptions: RequestInit = {
+            signal: AbortSignal.timeout(10_000)
+        };
         if (authHeader) {
             fetchOptions.headers = { Authorization: authHeader };
         }
         const res = await fetch(mp3Url, fetchOptions);
         if (!res.ok) {
             console.warn(`Could not fetch audio from ${mp3Url}: ${res.statusText}`);
-            return mp3Url;
+            return { url: mp3Url, storedInFirebase: false };
         }
 
+        const contentType = res.headers.get("content-type")?.split(";")[0]?.trim() || "audio/mpeg";
         const arrayBuffer = await res.arrayBuffer();
         const buffer = Buffer.from(arrayBuffer);
         const bucket = storage.bucket(firebaseStorageBucket);
@@ -58,25 +70,38 @@ export async function uploadRecordingToFirebaseStorage(
         const file = bucket.file(destination);
 
         await file.save(buffer, {
-            contentType: "audio/mpeg",
+            contentType,
             metadata: {
                 tenantId,
                 recordingSid
             }
         });
 
+        let url: string;
         try {
             await file.makePublic();
-            return `https://storage.googleapis.com/${bucket.name}/${destination}`;
+            url = `https://storage.googleapis.com/${bucket.name}/${destination}`;
         } catch {
             const [signedUrl] = await file.getSignedUrl({
                 action: "read",
                 expires: Date.now() + 1000 * 60 * 60 * 24 * 365
             });
-            return signedUrl;
+            url = signedUrl;
         }
+
+        return { url, storedInFirebase: true };
     } catch (err) {
         console.warn("Firebase Storage recording upload notice:", err);
-        return mp3Url;
+        return { url: mp3Url, storedInFirebase: false };
     }
+}
+
+export async function uploadRecordingToFirebaseStorage(
+    tenantId: string,
+    recordingSid: string,
+    mp3Url: string,
+    authHeader?: string
+): Promise<string> {
+    const result = await archiveRecordingToFirebaseStorage(tenantId, recordingSid, mp3Url, authHeader);
+    return result.url;
 }

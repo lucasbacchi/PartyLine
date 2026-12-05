@@ -53,10 +53,25 @@ function toDate(value: unknown): Date {
     return new Date(0);
 }
 
+/**
+ * Replaces common non-GSM-7 Unicode punctuation (smart quotes, em/en-dashes, ellipsis)
+ * with GSM-7 equivalents so automated SMS templates do not fall back to 70-char UCS-2 segments.
+ */
+export function normalizeGsm7Punctuation(text: string): string {
+    return text
+        .replace(/[\u2013\u2014]/g, "-")
+        .replace(/[\u2018\u2019]/g, "'")
+        .replace(/[\u201C\u201D]/g, '"')
+        .replace(/\u2026/g, "...")
+        .replace(/\u2022/g, "*")
+        .replace(/\u00B7/g, "-")
+        .replace(/\u2192|\u21B3/g, "->");
+}
+
 export function formatShortPhone(phone: string): string {
     const digits = phone.replace(/\D/g, "");
     if (digits.length >= 4) {
-        return `•••${digits.slice(-4)}`;
+        return `***${digits.slice(-4)}`;
     }
     return phone;
 }
@@ -369,10 +384,10 @@ export async function sendMemberOptInSms(params: {
     const cleanName = params.memberName.trim();
     const greeting = cleanName ? `Hi ${cleanName}, ` : "";
     const body =
-        `${greeting}${cleanOrg} added you to PartyLine as a ${params.memberRole} for shared phone routing & shift alerts. ` +
-        `Create or sign in to your account at https://partyline.lucasbacchi.com/login to set up and verify your profile. ` +
-        `To opt in to receive shift & support SMS notifications, reply YES or START. ` +
-        `Reply STOP to opt out or HELP for help. Msg freq varies; msg & data rates may apply.`;
+        `${greeting}${cleanOrg} added you to PartyLine (${params.memberRole}) for shift alerts & routing. ` +
+        `Sign in at https://partyline.lucasbacchi.com/login to verify. ` +
+        `Reply YES or START to opt in to shift & support SMS, STOP to opt out, HELP for help. ` +
+        `Msg freq varies; msg & data rates may apply.`;
 
     const sent = await getTwilioClient().messages.create({
         from: orgNumber,
@@ -600,9 +615,10 @@ export async function forwardExternalSmsToHost(params: {
         !existing?.lastRemindedAt || now.getTime() - existing.lastRemindedAt.getTime() > SHIFT_REMINDER_INTERVAL_MS;
     const includeShiftHeader = !sentHostWelcome && (isNewEvent || reminderExpired || wasNewCaller);
 
-    const senderDisplay = targetEntry.name
-        ? `${targetEntry.name} (${formatShortPhone(targetEntry.phone)})`
-        : targetEntry.phone;
+    const cleanEventTitle = normalizeGsm7Punctuation(params.eventTitle);
+    const senderDisplay = normalizeGsm7Punctuation(
+        targetEntry.name ? `${targetEntry.name} (${formatShortPhone(targetEntry.phone)})` : targetEntry.phone
+    );
     const multiCaller = targets.length > 1;
     const activeDefault = targets.find((t) => t.slot === defaultSlot) ?? targetEntry;
 
@@ -610,26 +626,26 @@ export async function forwardExternalSmsToHost(params: {
     if (multiCaller) {
         if (wasNewCaller && hasRecentOtherDefault) {
             formattedBody =
-                `New #${targetEntry.slot} ${senderDisplay} · ${params.eventTitle}\n` +
+                `New #${targetEntry.slot} ${senderDisplay} - ${cleanEventTitle}\n` +
                 `${params.body}\n` +
-                `—\nDefault is still ${formatTargetLabel(activeDefault)}. Reply "#${targetEntry.slot} <msg>" or "SWITCH #${targetEntry.slot}".`;
+                `--\nDefault is still ${normalizeGsm7Punctuation(formatTargetLabel(activeDefault))}. Reply "#${targetEntry.slot} <msg>" or "SWITCH #${targetEntry.slot}".`;
         } else if (targetEntry.slot !== defaultSlot) {
             formattedBody =
                 `#${targetEntry.slot} ${senderDisplay}:\n${params.body}\n` +
                 `(Default is #${defaultSlot}. Reply "#${targetEntry.slot} <msg>" or "SWITCH #${targetEntry.slot}")`;
         } else if (includeShiftHeader) {
             formattedBody =
-                `#${targetEntry.slot} ${senderDisplay} · ${params.eventTitle}\n` +
+                `#${targetEntry.slot} ${senderDisplay} - ${cleanEventTitle}\n` +
                 `${params.body}\n` +
-                `—\nReply here to send a message back. (LIST / SWITCH # / HELP)`;
+                `--\nReply here to send a message back. (LIST / SWITCH # / HELP)`;
         } else {
-            formattedBody = `#${targetEntry.slot} ${targetEntry.name || formatShortPhone(targetEntry.phone)}: ${params.body}`;
+            formattedBody = `#${targetEntry.slot} ${normalizeGsm7Punctuation(targetEntry.name || formatShortPhone(targetEntry.phone))}: ${params.body}`;
         }
     } else if (includeShiftHeader || sentHostWelcome) {
         formattedBody =
-            `${senderDisplay} · ${params.eventTitle}\n` + `${params.body}\n` + `—\nReply here to send a message back.`;
+            `${senderDisplay} - ${cleanEventTitle}\n` + `${params.body}\n` + `--\nReply here to send a message back.`;
     } else {
-        formattedBody = `${targetEntry.name || formatShortPhone(targetEntry.phone)}: ${params.body}`;
+        formattedBody = `${normalizeGsm7Punctuation(targetEntry.name || formatShortPhone(targetEntry.phone))}: ${params.body}`;
     }
 
     const sent = await getTwilioClient().messages.create({
@@ -846,13 +862,13 @@ export async function handleHostProxySms(params: {
             handled: true,
             eventId: session?.activeEventId ?? null,
             replyToHost:
-                `PartyLine Host Commands (${params.tenantName}):\n` +
-                `• Reply normally → texts your default caller\n` +
-                `• #2 <msg> → reply once to caller #2\n` +
-                `• LIST → show active callers\n` +
-                `• SWITCH #2 → make #2 the default\n` +
-                `• HELP → show this guide` +
-                currentLine
+                `PartyLine Host Commands (${normalizeGsm7Punctuation(params.tenantName)}):\n` +
+                `- Reply normally -> texts default caller\n` +
+                `- #2 <msg> -> reply once to caller #2\n` +
+                `- LIST -> show active callers\n` +
+                `- SWITCH #2 -> make #2 default\n` +
+                `- HELP -> show this guide` +
+                normalizeGsm7Punctuation(currentLine)
         };
     }
 
@@ -1056,9 +1072,9 @@ export async function syncWebReplyToHostSms(params: {
 
     for (const session of matchingSessions) {
         const target = session.targets.find((t) => t.phone === params.externalPhone)!;
-        const targetLabel = formatTargetLabel(target, session.targets.length > 1);
+        const targetLabel = normalizeGsm7Punctuation(formatTargetLabel(target, session.targets.length > 1));
         const preview = params.body.length > 240 ? `${params.body.slice(0, 237)}...` : params.body;
-        const syncMsg = `↳ ${params.senderName} (Web) → ${targetLabel}: ${preview}`;
+        const syncMsg = `-> ${normalizeGsm7Punctuation(params.senderName)} (Web) to ${targetLabel}: ${preview}`;
 
         try {
             const sent = await getTwilioClient().messages.create({
@@ -1128,9 +1144,9 @@ export async function syncWebReplyToHostSms(params: {
             hostUid: params.activeHostUid ?? null
         });
 
-        const targetLabel = formatTargetLabel(target, targets.length > 1);
+        const targetLabel = normalizeGsm7Punctuation(formatTargetLabel(target, targets.length > 1));
         const preview = params.body.length > 240 ? `${params.body.slice(0, 237)}...` : params.body;
-        const syncMsg = `↳ ${params.senderName} (Web) → ${targetLabel}: ${preview}`;
+        const syncMsg = `-> ${normalizeGsm7Punctuation(params.senderName)} (Web) to ${targetLabel}: ${preview}`;
 
         try {
             const sent = await getTwilioClient().messages.create({

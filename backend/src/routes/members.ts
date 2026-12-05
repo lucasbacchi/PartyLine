@@ -217,8 +217,8 @@ router.post("/", requireTenantAdmin, writeRateLimit, async (req: Request, res: R
         // 4. Ensure base user document exists with complete defaults
         const userDocPayload: Record<string, unknown> = {
             uid: targetUid,
-            displayName: memberData.displayName,
-            email: memberData.email,
+            displayName: existingUserData.displayName || memberData.displayName,
+            email: existingUserData.email || memberData.email,
             phoneNumber: existingUserData.phoneNumber || memberData.phoneNumber,
             updatedAt: now
         };
@@ -453,8 +453,16 @@ router.patch("/:uid", requireTenantAdmin, writeRateLimit, async (req: Request, r
         const batch = db.batch();
         batch.update(memberRef, updates);
 
-        if (Object.keys(userProfileUpdates).length > 0 && userDoc?.exists) {
-            batch.set(userDocRef, { ...userProfileUpdates, updatedAt: new Date() }, { merge: true });
+        if (Object.keys(userProfileUpdates).length > 0 && (userDoc?.exists || authUser)) {
+            const extraInit: Record<string, unknown> = userDoc?.exists
+                ? {}
+                : {
+                      uid,
+                      createdAt: authUser?.metadata?.creationTime
+                          ? new Date(authUser.metadata.creationTime)
+                          : new Date()
+                  };
+            batch.set(userDocRef, { ...extraInit, ...userProfileUpdates, updatedAt: new Date() }, { merge: true });
         }
 
         // If role changed, update user's membership reference as well

@@ -75,26 +75,41 @@ router.post("/join", writeRateLimit, async (req: Request, res: Response) => {
         }
         const now = new Date();
 
-        // 3. Fetch user details to seed member record
-        const authUser = await auth.getUser(uid).catch(() => null);
-        const userDoc = await db.collection("users").doc(uid).get();
+        // 3. Fetch user details to seed member record (preserving any existing unverified member phone)
+        const memberRef = db.collection("tenants").doc(tenantId).collection("members").doc(uid);
+        const [authUser, userDoc, existingMemberDoc] = await Promise.all([
+            auth.getUser(uid).catch(() => null),
+            db.collection("users").doc(uid).get(),
+            memberRef.get()
+        ]);
         const userData = userDoc.exists ? userDoc.data() : null;
+        const existingMemberData = existingMemberDoc.exists ? existingMemberDoc.data() : null;
+        const resolvedPhone =
+            authUser?.phoneNumber ||
+            (typeof userData?.phoneNumber === "string" ? userData.phoneNumber.trim() : "") ||
+            (typeof existingMemberData?.phoneNumber === "string" ? existingMemberData.phoneNumber.trim() : "");
+        const resolvedPhoneVerified = Boolean(
+            (authUser?.phoneNumber && authUser.phoneNumber === resolvedPhone) ||
+            userData?.phoneVerified === true ||
+            existingMemberData?.phoneVerified === true
+        );
 
         const memberData = {
             uid,
-            displayName: authUser?.displayName ?? userData?.displayName ?? "Team Member",
-            email: authUser?.email ?? userData?.email ?? "",
-            phoneNumber: authUser?.phoneNumber ?? userData?.phoneNumber ?? "",
+            displayName:
+                authUser?.displayName ?? userData?.displayName ?? existingMemberData?.displayName ?? "Team Member",
+            email: authUser?.email ?? userData?.email ?? existingMemberData?.email ?? "",
+            phoneNumber: resolvedPhone || existingMemberData?.phoneNumber || "",
+            phoneVerified: resolvedPhone ? resolvedPhoneVerified : false,
             role: assignedRole,
-            active: true,
-            joinedAt: now,
+            active: existingMemberData?.active !== false,
+            joinedAt: existingMemberData?.joinedAt ?? now,
             updatedAt: now
         };
 
         const batch = db.batch();
 
         // Add to tenant members
-        const memberRef = db.collection("tenants").doc(tenantId).collection("members").doc(uid);
         batch.set(memberRef, memberData, { merge: true });
 
         // Add to user memberships

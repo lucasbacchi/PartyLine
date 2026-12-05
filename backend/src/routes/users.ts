@@ -347,11 +347,47 @@ router.post("/reconcile-auth", writeRateLimit, async (req: Request, res: Respons
         // 3. Ensure Firestore user document exists and stays normalized/synced with Auth
         const now = new Date();
 
+        // Fallback to any existing tenant member records so sign-in never wipes admin-entered details (e.g. unverified phone)
+        let fallbackMemberPhone = "";
+        let fallbackMemberName = "";
+        let fallbackMemberEmail = "";
+        let fallbackMemberPhoneVerified = false;
+        if (!membershipsSnap.empty) {
+            const memberDocs = await Promise.all(
+                membershipsSnap.docs.map((mDoc) =>
+                    db
+                        .collection("tenants")
+                        .doc(mDoc.id)
+                        .collection("members")
+                        .doc(uid)
+                        .get()
+                        .catch(() => null)
+                )
+            );
+            for (const snap of memberDocs) {
+                if (!snap || !snap.exists) continue;
+                const mData = snap.data()!;
+                if (!fallbackMemberPhone && typeof mData.phoneNumber === "string" && mData.phoneNumber.trim()) {
+                    fallbackMemberPhone = normalizePhoneNumber(mData.phoneNumber) ?? mData.phoneNumber.trim();
+                    if (mData.phoneVerified === true) fallbackMemberPhoneVerified = true;
+                }
+                if (!fallbackMemberName && typeof mData.displayName === "string" && mData.displayName.trim()) {
+                    fallbackMemberName = mData.displayName.trim();
+                }
+                if (!fallbackMemberEmail && typeof mData.email === "string" && mData.email.trim()) {
+                    fallbackMemberEmail = mData.email.trim().toLowerCase();
+                }
+            }
+        }
+
         const requestedName = typeof displayName === "string" ? displayName.trim().slice(0, 100) : "";
-        const resolvedName = requestedName || (existingData.displayName as string) || authUser.displayName || "";
+        const resolvedName =
+            requestedName || (existingData.displayName as string) || authUser.displayName || fallbackMemberName || "";
 
         let resolvedEmail =
-            authEmail || (typeof existingData.email === "string" ? existingData.email.trim().toLowerCase() : "");
+            authEmail ||
+            (typeof existingData.email === "string" ? existingData.email.trim().toLowerCase() : "") ||
+            fallbackMemberEmail;
         if (!resolvedEmail && typeof email === "string" && email.trim()) {
             const candidateEmail = email.trim().toLowerCase();
             const emailConflict = await findConflictingUserByEmail(candidateEmail, uid);
@@ -366,10 +402,11 @@ router.post("/reconcile-auth", writeRateLimit, async (req: Request, res: Respons
             resolvedEmail = candidateEmail;
         }
 
-        let resolvedPhone =
-            authPhone ||
-            (typeof existingData.phoneNumber === "string" ? normalizePhoneNumber(existingData.phoneNumber) : null) ||
-            "";
+        const existingDocPhone =
+            typeof existingData.phoneNumber === "string" && existingData.phoneNumber.trim()
+                ? (normalizePhoneNumber(existingData.phoneNumber) ?? existingData.phoneNumber.trim())
+                : "";
+        let resolvedPhone = authPhone || existingDocPhone || fallbackMemberPhone || "";
         if (!resolvedPhone && typeof phoneNumber === "string" && phoneNumber.trim()) {
             const candidatePhone = normalizePhoneNumber(phoneNumber);
             if (candidatePhone) {
@@ -393,12 +430,17 @@ router.post("/reconcile-auth", writeRateLimit, async (req: Request, res: Respons
         const hasVerifiedAuthPhone = Boolean(
             authUser.phoneNumber && resolvedPhone && authUser.phoneNumber === resolvedPhone
         );
+        const preservedPhoneVerified = Boolean(
+            hasVerifiedAuthPhone ||
+            (resolvedPhone &&
+                (existingData.phoneVerified === true || fallbackMemberPhoneVerified) &&
+                existingData.phoneVerified !== false)
+        );
         const docPayload: Record<string, unknown> = {
             uid,
             displayName: resolvedName,
             email: resolvedEmail,
-            phoneNumber: resolvedPhone,
-            ...(hasVerifiedAuthPhone ? { phoneVerified: true } : {}),
+            ...(resolvedPhone ? { phoneNumber: resolvedPhone, phoneVerified: preservedPhoneVerified } : {}),
             doNotDisturb: existingData.doNotDisturb === true,
             notifySmsOnMissedCalls: existingData.notifySmsOnMissedCalls !== false,
             enableWebCalls: existingData.enableWebCalls !== false,
@@ -412,9 +454,9 @@ router.post("/reconcile-auth", writeRateLimit, async (req: Request, res: Respons
 
         await db.collection("users").doc(uid).set(docPayload, { merge: true });
         await syncUserFieldsToMemberships(uid, {
-            displayName: resolvedName,
-            email: resolvedEmail,
-            phoneNumber: resolvedPhone,
+            ...(resolvedName ? { displayName: resolvedName } : {}),
+            ...(resolvedEmail ? { email: resolvedEmail } : {}),
+            ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
             ...(hasVerifiedAuthPhone ? { phoneVerified: true } : {})
         });
 
@@ -790,10 +832,18 @@ router.post("/merge-accounts", writeRateLimit, async (req: Request, res: Respons
         }
 
         // Sync surviving profile details across all affected tenant member records
+        const mergedHasVerifiedAuthPhone = Boolean((survivingAuth.phoneNumber || retiredPhone) && mergedPhone);
+        const mergedPhoneVerified =
+            mergedHasVerifiedAuthPhone ||
+            Boolean(mergedPhone && (survivingData.phoneVerified === true || retiredData.phoneVerified === true));
+        if (mergedPhone) {
+            await db.collection("users").doc(survivingUid).set({ phoneVerified: mergedPhoneVerified }, { merge: true });
+        }
         await syncUserFieldsToMemberships(survivingUid, {
-            displayName: mergedName,
-            email: mergedEmail,
-            phoneNumber: mergedPhone
+            ...(mergedName ? { displayName: mergedName } : {}),
+            ...(mergedEmail ? { email: mergedEmail } : {}),
+            ...(mergedPhone ? { phoneNumber: mergedPhone } : {}),
+            ...(mergedHasVerifiedAuthPhone ? { phoneVerified: true } : {})
         });
 
         const updatedSurvivingAuth = await auth.getUser(survivingUid);

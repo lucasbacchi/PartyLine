@@ -474,7 +474,7 @@ export default function OrgSettingsPage() {
                                                 className="mt-1 block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-blue-500 focus:outline-none"
                                             >
                                                 <option value="voicemail" className="bg-slate-900 text-white">
-                                                    Take Voicemail & Send Transcript
+                                                    Take Voicemail & Notify Host
                                                 </option>
                                                 <option value="forward" className="bg-slate-900 text-white">
                                                     Forward to External Backup Number

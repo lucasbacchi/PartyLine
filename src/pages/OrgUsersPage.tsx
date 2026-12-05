@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
-import { collection, doc, onSnapshot } from "firebase/firestore";
+import { collection, onSnapshot } from "firebase/firestore";
 import { db } from "../firebase";
 import { useApp, ROLE_RANK, type TenantRole, type OrgMember } from "../context/AppContext";
 import { isEventCurrentlyActive, type Event, type RecurrenceType } from "./EventsPage";
-import { phonesMatch } from "../utils/contacts";
 import { formatPhoneLocalDisplay } from "../utils/phone";
+import {
+    resolveMemberStatuses,
+    useMemberPresenceMap,
+    useNowTick,
+    type ResolvedMemberStatus
+} from "../utils/memberStatus";
 import {
     IconBuilding,
     IconPlus,
@@ -40,25 +45,6 @@ const ROLE_BADGE_STYLE: Record<TenantRole, string> = {
     viewer: "border-slate-600 bg-slate-800 text-slate-400"
 };
 
-type MemberLiveStatusKey = "on_duty" | "online" | "idle" | "dnd" | "offline";
-
-type MemberPresenceData = {
-    doNotDisturb: boolean;
-    enableWebCalls: boolean;
-    webStatus: "active" | "idle" | "offline";
-    webLastActiveAt: Date | null;
-};
-
-type ResolvedMemberStatus = {
-    key: MemberLiveStatusKey;
-    label: string;
-    detail: string;
-    dotClass: string;
-    badgeClass: string;
-};
-
-const SESSION_FRESHNESS_MS = 150_000;
-
 export default function OrgUsersPage() {
     const {
         user,
@@ -77,8 +63,7 @@ export default function OrgUsersPage() {
     } = useApp();
 
     const [events, setEvents] = useState<Event[]>([]);
-    const [presenceByUid, setPresenceByUid] = useState<Record<string, MemberPresenceData>>({});
-    const [nowTick, setNowTick] = useState<number>(() => Date.now());
+    const nowTick = useNowTick();
 
     const [searchQuery, setSearchQuery] = useState("");
     const [roleFilter, setRoleFilter] = useState<string>("all");
@@ -119,12 +104,6 @@ export default function OrgUsersPage() {
     const actorRole: TenantRole = currentTenant?.userRole ?? "viewer";
     const isOwner = actorRole === "owner";
     const canManageTeam = actorRole === "owner" || actorRole === "admin";
-
-    // Refresh timestamp ticker so active event windows and session timeouts update live
-    useEffect(() => {
-        const timer = window.setInterval(() => setNowTick(Date.now()), 30_000);
-        return () => window.clearInterval(timer);
-    }, []);
 
     // Listen to current organization's events to detect who is actively on duty
     useEffect(() => {
@@ -172,53 +151,7 @@ export default function OrgUsersPage() {
         return () => unsubscribe();
     }, [currentTenant?.id]);
 
-    const memberUidKey = useMemo(
-        () =>
-            members
-                .map((m) => m.uid)
-                .sort()
-                .join(","),
-        [members]
-    );
-
-    // Listen to each team member's user profile doc for live presence, web call readiness, and DND
-    useEffect(() => {
-        if (!memberUidKey) {
-            setPresenceByUid({});
-            return;
-        }
-        const uids = memberUidKey.split(",").filter(Boolean);
-        const unsubscribers = uids.map((uid) =>
-            onSnapshot(
-                doc(db, "users", uid),
-                (snap) => {
-                    if (!snap.exists()) return;
-                    const data = snap.data();
-                    const lastActive = data.webLastActiveAt?.toDate
-                        ? data.webLastActiveAt.toDate()
-                        : data.webLastActiveAt
-                          ? new Date(data.webLastActiveAt as string | number)
-                          : null;
-                    setPresenceByUid((prev) => ({
-                        ...prev,
-                        [uid]: {
-                            doNotDisturb: data.doNotDisturb === true,
-                            enableWebCalls: data.enableWebCalls !== false,
-                            webStatus:
-                                data.webStatus === "active" || data.webStatus === "idle" || data.webStatus === "offline"
-                                    ? data.webStatus
-                                    : "offline",
-                            webLastActiveAt: lastActive && !Number.isNaN(lastActive.getTime()) ? lastActive : null
-                        }
-                    }));
-                },
-                (err) => console.warn(`Presence listener warning for ${uid}:`, err)
-            )
-        );
-        return () => {
-            unsubscribers.forEach((unsub) => unsub());
-        };
-    }, [memberUidKey]);
+    const presenceByUid = useMemberPresenceMap(members);
 
     const activeEvents = useMemo(() => {
         const now = new Date(nowTick);
@@ -227,98 +160,19 @@ export default function OrgUsersPage() {
 
     const orgAllowsWebCalls = currentTenant?.settings?.enableWebCalls !== false;
 
-    const statusByUid = useMemo<Record<string, ResolvedMemberStatus>>(() => {
-        const out: Record<string, ResolvedMemberStatus> = {};
-
-        for (const m of members) {
-            const presence: MemberPresenceData =
-                presenceByUid[m.uid] ??
-                (user && m.uid === user.uid
-                    ? {
-                          doNotDisturb: userProfile.doNotDisturb,
-                          enableWebCalls: userProfile.enableWebCalls,
-                          webStatus: userProfile.webStatus,
-                          webLastActiveAt: new Date(nowTick)
-                      }
-                    : {
-                          doNotDisturb: false,
-                          enableWebCalls: true,
-                          webStatus: "offline",
-                          webLastActiveAt: null
-                      });
-
-            const matchedEvent = activeEvents.find((e) => {
-                const isUidAssigned = e.primaryUid === m.uid || e.backupUid === m.uid;
-                const isPhoneAssigned =
-                    Boolean(m.phoneNumber) &&
-                    (phonesMatch(m.phoneNumber, e.primaryPhone) || phonesMatch(m.phoneNumber, e.backupPhone));
-                return isUidAssigned || isPhoneAssigned;
-            });
-
-            const isDnd = presence.doNotDisturb === true;
-            const hasFreshSession =
-                presence.webStatus !== "offline" &&
-                presence.webLastActiveAt !== null &&
-                nowTick - presence.webLastActiveAt.getTime() < SESSION_FRESHNESS_MS;
-            const canReceiveWebCalls = presence.enableWebCalls && orgAllowsWebCalls;
-
-            if (isDnd) {
-                out[m.uid] = {
-                    key: "dnd",
-                    label: "Do Not Disturb",
-                    detail: matchedEvent ? `Scheduled: ${matchedEvent.title} (DND on)` : "Calls & notifications muted",
-                    dotClass: "bg-red-500",
-                    badgeClass: "border-red-500/30 bg-red-500/15 text-red-300"
-                };
-            } else if (matchedEvent && m.active) {
-                const isPrimary =
-                    matchedEvent.primaryUid === m.uid ||
-                    (Boolean(m.phoneNumber) && phonesMatch(m.phoneNumber, matchedEvent.primaryPhone));
-                out[m.uid] = {
-                    key: "on_duty",
-                    label: "On Duty (Event)",
-                    detail: `${isPrimary ? "Primary" : "Backup"} · ${matchedEvent.title}`,
-                    dotClass: "bg-blue-500",
-                    badgeClass: "border-blue-500/30 bg-blue-500/15 text-blue-300"
-                };
-            } else if (m.active && hasFreshSession && canReceiveWebCalls) {
-                if (presence.webStatus === "active") {
-                    out[m.uid] = {
-                        key: "online",
-                        label: "Online",
-                        detail: "Web calls enabled",
-                        dotClass: "bg-emerald-500",
-                        badgeClass: "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-                    };
-                } else {
-                    out[m.uid] = {
-                        key: "idle",
-                        label: "Idle",
-                        detail: "Open session · Idle",
-                        dotClass: "bg-yellow-400",
-                        badgeClass: "border-yellow-500/30 bg-yellow-500/15 text-yellow-300"
-                    };
-                }
-            } else {
-                const detail = !m.active
-                    ? "Shift routing paused"
-                    : !canReceiveWebCalls
-                      ? hasFreshSession
-                          ? "Web calls disabled"
-                          : "No active session"
-                      : "No active session";
-                out[m.uid] = {
-                    key: "offline",
-                    label: "Offline",
-                    detail,
-                    dotClass: "bg-slate-400",
-                    badgeClass: "border-slate-700 bg-slate-800 text-slate-400"
-                };
-            }
-        }
-
-        return out;
-    }, [members, presenceByUid, activeEvents, nowTick, orgAllowsWebCalls, user, userProfile]);
+    const statusByUid = useMemo<Record<string, ResolvedMemberStatus>>(
+        () =>
+            resolveMemberStatuses({
+                members,
+                activeEvents,
+                presenceByUid,
+                currentUserUid: user?.uid,
+                currentUserProfile: userProfile,
+                orgAllowsWebCalls,
+                nowTick
+            }),
+        [members, presenceByUid, activeEvents, nowTick, orgAllowsWebCalls, user?.uid, userProfile]
+    );
 
     const showToast = (msg: string) => {
         setToastMessage(msg);

@@ -42,6 +42,7 @@ export default function AccountPage() {
         refreshAuthUser,
         tenants,
         currentTenant,
+        members,
         switchTenant,
         leaveOrganization,
         softDeleteTenant,
@@ -53,10 +54,13 @@ export default function AccountPage() {
         respondToUserInvite
     } = useApp();
 
+    const currentMemberPhone = members.find((m) => m.uid === user?.uid)?.phoneNumber || "";
+    const savedPhoneNumber = userProfile.phoneNumber || user?.phoneNumber || currentMemberPhone;
+
     // Personal settings state
     const [name, setName] = useState(userProfile.displayName || user?.displayName || "");
     const [email, setEmail] = useState(userProfile.email || user?.email || "");
-    const [phone, setPhone] = useState(userProfile.phoneNumber || user?.phoneNumber || "");
+    const [phone, setPhone] = useState(savedPhoneNumber);
     const [dnd, setDnd] = useState(userProfile.doNotDisturb);
     const [smsNotify, setSmsNotify] = useState(userProfile.notifySmsOnMissedCalls);
     const [enableWebCalls, setEnableWebCalls] = useState(userProfile.enableWebCalls !== false);
@@ -71,11 +75,11 @@ export default function AccountPage() {
     useEffect(() => {
         setName(userProfile.displayName || user?.displayName || "");
         setEmail(userProfile.email || user?.email || "");
-        setPhone(userProfile.phoneNumber || user?.phoneNumber || "");
+        setPhone(savedPhoneNumber);
         setDnd(userProfile.doNotDisturb);
         setSmsNotify(userProfile.notifySmsOnMissedCalls);
         setEnableWebCalls(userProfile.enableWebCalls !== false);
-    }, [userProfile, user]);
+    }, [userProfile, user, savedPhoneNumber]);
 
     // Join org state
     const [joinCode, setJoinCode] = useState("");
@@ -161,7 +165,7 @@ export default function AccountPage() {
             await updateUserProfile({
                 displayName: name.trim(),
                 ...(emailVerificationSent ? {} : { email: cleanEmail }),
-                phoneNumber: normalizedPhone,
+                ...(normalizedPhone || savedPhoneNumber ? { phoneNumber: normalizedPhone } : {}),
                 doNotDisturb: dnd,
                 notifySmsOnMissedCalls: smsNotify,
                 enableWebCalls

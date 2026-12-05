@@ -2,7 +2,7 @@ import "dotenv/config";
 import cors from "cors";
 import express, { type Request, type Response } from "express";
 import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
-import { auth, checkFirebaseServices, db, uploadRecordingToFirebaseStorage, type TenantRole } from "./firebase.js";
+import { archiveRecordingToFirebaseStorage, auth, checkFirebaseServices, db, type TenantRole } from "./firebase.js";
 import twilio from "twilio";
 import { requireAdmin, requireAppCheck, requireFirebaseAuth } from "./middleware/firebase.js";
 import { authenticatedRateLimit, publicRateLimit, writeRateLimit } from "./middleware/rateLimit.js";
@@ -20,6 +20,7 @@ import {
     handleHostProxySms,
     markMemberPhoneOptedIn,
     maybeSendHostOnboardingSms,
+    normalizeGsm7Punctuation,
     prepareExternalOutboundSms,
     resolveActiveEventAndHost,
     resolveSavedContactName,
@@ -450,14 +451,9 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
             const recStatusUrl = getPublicUrl(
                 `/twilio/webhooks/voice/recording-status?tenantId=${matchedTenantId || ""}&eventId=${activeEvent?.id || ""}&type=voicemail&caller=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
             );
-            const transUrl = getPublicUrl(
-                `/twilio/webhooks/voice/transcription?tenantId=${matchedTenantId || ""}&eventId=${activeEvent?.id || ""}&caller=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
-            );
             response.record({
                 action: vmActionUrl,
                 recordingStatusCallback: recStatusUrl,
-                transcribe: true,
-                transcribeCallback: transUrl,
                 maxLength: 180,
                 playBeep: true
             });
@@ -664,15 +660,10 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
     const recordingStatusUrl = getPublicUrl(
         `/twilio/webhooks/voice/recording-status?tenantId=${tenantId}&eventId=${eventId}&type=voicemail&caller=${encodeURIComponent(caller)}&to=${encodeURIComponent(to)}`
     );
-    const transcriptionUrl = getPublicUrl(
-        `/twilio/webhooks/voice/transcription?tenantId=${tenantId}&eventId=${eventId}&caller=${encodeURIComponent(caller)}&to=${encodeURIComponent(to)}`
-    );
 
     response.record({
         action: vmActionUrl,
         recordingStatusCallback: recordingStatusUrl,
-        transcribe: true,
-        transcribeCallback: transcriptionUrl,
         maxLength: 180,
         playBeep: true
     });
@@ -705,7 +696,7 @@ app.post("/twilio/webhooks/voice/voicemail", (req: Request, res: Response) => {
     res.type("text/xml").send(response.toString());
 });
 
-// Recording Status Callback: Archives audio and saves metadata to Firestore
+// Recording Status Callback: Archives audio to Firebase Storage, deletes Twilio's copy, and alerts host on voicemail
 app.post("/twilio/webhooks/voice/recording-status", async (req: Request, res: Response) => {
     if (!requireValidTwilioRequest(req, res)) return;
 
@@ -713,6 +704,7 @@ app.post("/twilio/webhooks/voice/recording-status", async (req: Request, res: Re
         const recordingSid = req.body.RecordingSid as string;
         const callSid = req.body.CallSid as string;
         const recordingUrl = req.body.RecordingUrl as string;
+        const recordingStatus = (req.body.RecordingStatus as string) || "";
         const duration = Number(req.body.RecordingDuration) || 0;
         const tenantId = (req.query.tenantId as string) || "";
         const eventId = (req.query.eventId as string) || "";
@@ -720,7 +712,7 @@ app.post("/twilio/webhooks/voice/recording-status", async (req: Request, res: Re
         const to = (req.query.to as string) || req.body.To || "";
         const type = (req.query.type as string) || "voicemail";
 
-        if (!recordingSid || !recordingUrl) {
+        if (!recordingSid || !recordingUrl || (recordingStatus && recordingStatus !== "completed")) {
             res.status(200).send("OK");
             return;
         }
@@ -760,23 +752,41 @@ app.post("/twilio/webhooks/voice/recording-status", async (req: Request, res: Re
             }
         });
 
-        // Asynchronously copy recording to Firebase Storage for permanent archival
+        // Archive to Firebase Storage before responding so Cloud Run does not throttle CPU mid-work
         if (tenantId) {
             const config = getTwilioConfig();
             const authHeader =
                 "Basic " + Buffer.from(`${config.accountSid}:${getTwilioWebhookAuthToken()}`).toString("base64");
-            uploadRecordingToFirebaseStorage(tenantId, recordingSid, mp3Url, authHeader)
-                .then(async (storageUrl) => {
-                    await db.collection("recordings").doc(recordingSid).set(
-                        {
-                            storageUrl,
-                            url: storageUrl,
-                            updatedAt: new Date()
-                        },
-                        { merge: true }
+
+            const archived = await archiveRecordingToFirebaseStorage(tenantId, recordingSid, mp3Url, authHeader);
+            const storageUpdates: Record<string, unknown> = {
+                updatedAt: new Date()
+            };
+
+            if (archived.storedInFirebase) {
+                storageUpdates.storageUrl = archived.url;
+                storageUpdates.url = archived.url;
+
+                // Remove Twilio's hosted copy once safely archived to eliminate $0.0005/min/mo storage charges
+                try {
+                    await getTwilioClient().recordings(recordingSid).remove();
+                    storageUpdates.twilioDeleted = true;
+                } catch (deleteErr) {
+                    console.warn(
+                        `Could not remove Twilio recording ${recordingSid} after Firebase archive:`,
+                        deleteErr
                     );
-                })
-                .catch((err: unknown) => console.warn("Background Firebase Storage upload notice:", err));
+                    storageUpdates.twilioDeleted = false;
+                }
+            }
+
+            await db.collection("recordings").doc(recordingSid).set(storageUpdates, { merge: true });
+
+            if (type === "voicemail") {
+                await notifyHostOfVoicemail(tenantId, eventId, caller, "", duration).catch((err: unknown) =>
+                    console.warn("Could not dispatch voicemail SMS notification:", err)
+                );
+            }
         }
 
         res.status(200).type("text/plain").send("OK");
@@ -787,7 +797,13 @@ app.post("/twilio/webhooks/voice/recording-status", async (req: Request, res: Re
 });
 
 // Helper: Dispatches SMS notification to on-duty host when a voicemail arrives
-async function notifyHostOfVoicemail(tenantId: string, eventId: string, caller: string, transcript: string) {
+async function notifyHostOfVoicemail(
+    tenantId: string,
+    eventId: string,
+    caller: string,
+    transcript: string,
+    durationSeconds = 0
+) {
     if (!tenantId) return;
 
     let targetPhone = "";
@@ -824,8 +840,11 @@ async function notifyHostOfVoicemail(tenantId: string, eventId: string, caller: 
         hostUid: null
     }).catch((err: unknown) => console.warn("Host onboarding SMS check warning:", err));
 
-    const preview = transcript.length > 120 ? `${transcript.slice(0, 117)}...` : transcript;
-    const body = `[PartyLine Voicemail Alert] New message from ${caller}: "${preview}". Listen in your Call Inbox.`;
+    const cleanTranscript = normalizeGsm7Punctuation(transcript).trim();
+    const preview = cleanTranscript.length > 120 ? `${cleanTranscript.slice(0, 117)}...` : cleanTranscript;
+    const body = preview
+        ? `[PartyLine Voicemail Alert] New message from ${caller}: "${preview}". Listen in your Call Inbox.`
+        : `[PartyLine Voicemail Alert] New ${durationSeconds > 0 ? `${durationSeconds}s ` : ""}voicemail from ${caller}. Listen in your Call Inbox.`;
 
     const client = getTwilioClient();
     await client.messages.create({

@@ -4,7 +4,13 @@ import { useApp, type OrgContact, type OrgMember } from "../context/AppContext";
 import { db } from "../firebase";
 import { logClientAuditEvent } from "../utils/auditClient";
 import { findContactByPhone, getContactDisplayName } from "../utils/contacts";
-import { formatPhoneDisplay } from "../utils/phone";
+import { formatPhoneDisplay, formatPhoneLocalDisplay } from "../utils/phone";
+import {
+    resolveMemberStatuses,
+    useMemberPresenceMap,
+    useNowTick,
+    type ResolvedMemberStatus
+} from "../utils/memberStatus";
 import { collection, doc, onSnapshot, addDoc, updateDoc, deleteDoc } from "firebase/firestore";
 import { Link } from "react-router";
 import {
@@ -17,7 +23,8 @@ import {
     IconCalendar,
     IconChevronLeft,
     IconChevronRight,
-    IconPhone
+    IconPhone,
+    IconList
 } from "../components/Icons";
 
 export function meta() {
@@ -210,8 +217,10 @@ const statusStyle: Record<Status, string> = {
 };
 
 export default function EventsPage() {
-    const { currentTenant, members, contacts, user } = useApp();
+    const { currentTenant, members, contacts, user, userProfile } = useApp();
     const [events, setEvents] = useState<Event[]>([]);
+    const nowTick = useNowTick();
+    const presenceByUid = useMemberPresenceMap(members);
     const [filter, setFilter] = useState<Filter>("all");
     const [viewMode, setViewMode] = useState<ViewMode>("list");
     const [formTarget, setFormTarget] = useState<Event | "new" | null>(null);
@@ -285,7 +294,24 @@ export default function EventsPage() {
         return () => unsubscribe();
     }, [currentTenant?.id]);
 
-    const activeEvents = useMemo(() => events.filter((e) => isEventCurrentlyActive(e)), [events]);
+    const activeEvents = useMemo(() => {
+        const now = new Date(nowTick);
+        return events.filter((e) => isEventCurrentlyActive(e, now));
+    }, [events, nowTick]);
+    const orgAllowsWebCalls = currentTenant?.settings?.enableWebCalls !== false;
+    const memberStatusByUid = useMemo(
+        () =>
+            resolveMemberStatuses({
+                members,
+                activeEvents,
+                presenceByUid,
+                currentUserUid: user?.uid,
+                currentUserProfile: userProfile,
+                orgAllowsWebCalls,
+                nowTick
+            }),
+        [members, activeEvents, presenceByUid, user?.uid, userProfile, orgAllowsWebCalls, nowTick]
+    );
     const liveEvent = activeEvents[0];
     const primaryPhoneItem = currentTenant?.phoneNumbers?.find((p) => p.isPrimary) || currentTenant?.phoneNumbers?.[0];
 
@@ -560,7 +586,8 @@ export default function EventsPage() {
                                             : "text-slate-400 hover:text-white"
                                     }`}
                                 >
-                                    📋 Master List
+                                    <IconList className="h-3.5 w-3.5" />
+                                    Master List
                                 </button>
                                 <button
                                     type="button"
@@ -838,6 +865,7 @@ export default function EventsPage() {
                     event={formTarget === "new" ? null : formTarget}
                     otherEvents={events.filter((e) => formTarget === "new" || e.id !== formTarget.id)}
                     members={members}
+                    memberStatusByUid={memberStatusByUid}
                     contacts={contacts}
                     canCreateContact={isAdminOrOwner}
                     onSave={saveEvent}
@@ -1496,6 +1524,7 @@ function HostMemberSelect({
     selectedPhone,
     onChange,
     members,
+    statusByUid,
     excludeUid,
     isOptional = false
 }: {
@@ -1505,6 +1534,7 @@ function HostMemberSelect({
     selectedPhone: string;
     onChange: (member: { uid?: string; name: string; phone: string }) => void;
     members: OrgMember[];
+    statusByUid: Record<string, ResolvedMemberStatus>;
     excludeUid?: string;
     isOptional?: boolean;
 }) {
@@ -1579,13 +1609,36 @@ function HostMemberSelect({
             {selectedName ? (
                 <div className="flex items-center justify-between rounded-xl border border-slate-700 bg-slate-950/80 p-2.5">
                     <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-blue-600/20 text-xs font-bold text-blue-300 border border-blue-500/30">
+                        <div className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full bg-blue-600/20 text-xs font-bold text-blue-300 border border-blue-500/30">
                             {selectedName.slice(0, 2).toUpperCase()}
+                            {selectedUid && statusByUid[selectedUid] && (
+                                <span
+                                    title={`${statusByUid[selectedUid].label} · ${statusByUid[selectedUid].detail}`}
+                                    className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-slate-950 ${statusByUid[selectedUid].dotClass}`}
+                                />
+                            )}
                         </div>
                         <div className="min-w-0">
-                            <p className="truncate text-xs font-semibold text-white">{selectedName}</p>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                                <p className="truncate text-xs font-semibold text-white">{selectedName}</p>
+                                {selectedUid && statusByUid[selectedUid] && (
+                                    <span
+                                        title={statusByUid[selectedUid].detail}
+                                        className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${statusByUid[selectedUid].badgeClass}`}
+                                    >
+                                        <span
+                                            className={`h-1.5 w-1.5 rounded-full ${statusByUid[selectedUid].dotClass}`}
+                                        />
+                                        {statusByUid[selectedUid].label}
+                                    </span>
+                                )}
+                            </div>
                             <p className="truncate text-[11px] font-mono text-slate-400">
-                                {selectedPhone || <span className="text-amber-400">⚠️ No phone assigned</span>}
+                                {selectedPhone ? (
+                                    formatPhoneLocalDisplay(selectedPhone)
+                                ) : (
+                                    <span className="text-amber-400">⚠️ No phone assigned</span>
+                                )}
                             </p>
                         </div>
                     </div>
@@ -1639,37 +1692,60 @@ function HostMemberSelect({
                         {availableMembers.length === 0 ? (
                             <p className="p-3 text-center text-xs text-slate-500">No matching team members found.</p>
                         ) : (
-                            availableMembers.map((m) => (
-                                <button
-                                    key={m.uid}
-                                    type="button"
-                                    onClick={() => {
-                                        onChange({
-                                            uid: m.uid,
-                                            name: m.displayName,
-                                            phone: m.phoneNumber || ""
-                                        });
-                                        setIsOpen(false);
-                                        setSearch("");
-                                    }}
-                                    className="flex w-full items-center justify-between rounded-lg p-2 text-left text-xs hover:bg-slate-800 transition"
-                                >
-                                    <div>
-                                        <p className="font-semibold text-white">{m.displayName}</p>
-                                        <p className="text-[11px] text-slate-400">
-                                            {m.phoneNumber ? (
-                                                <span className="font-mono">{m.phoneNumber}</span>
-                                            ) : (
-                                                <span className="text-amber-400 font-semibold">No phone on file</span>
-                                            )}{" "}
-                                            · <span className="capitalize">{m.role}</span>
-                                        </p>
-                                    </div>
-                                    {m.active && (
-                                        <span className="h-2 w-2 rounded-full bg-emerald-400" title="Active on duty" />
-                                    )}
-                                </button>
-                            ))
+                            availableMembers.map((m) => {
+                                const memberStatus = statusByUid[m.uid] ?? {
+                                    key: "offline" as const,
+                                    label: "Offline",
+                                    detail: "No active session",
+                                    dotClass: "bg-slate-400",
+                                    badgeClass: "border-slate-700 bg-slate-800 text-slate-400"
+                                };
+                                return (
+                                    <button
+                                        key={m.uid}
+                                        type="button"
+                                        onClick={() => {
+                                            onChange({
+                                                uid: m.uid,
+                                                name: m.displayName,
+                                                phone: m.phoneNumber || ""
+                                            });
+                                            setIsOpen(false);
+                                            setSearch("");
+                                        }}
+                                        className="flex w-full items-center justify-between gap-2 rounded-lg p-2 text-left text-xs hover:bg-slate-800 transition"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5">
+                                                <span
+                                                    className={`h-2 w-2 shrink-0 rounded-full ${memberStatus.dotClass}`}
+                                                    title={`${memberStatus.label} · ${memberStatus.detail}`}
+                                                />
+                                                <p className="truncate font-semibold text-white">{m.displayName}</p>
+                                            </div>
+                                            <p className="mt-0.5 text-[11px] text-slate-400">
+                                                {m.phoneNumber ? (
+                                                    <span className="font-mono">
+                                                        {formatPhoneLocalDisplay(m.phoneNumber)}
+                                                    </span>
+                                                ) : (
+                                                    <span className="text-amber-400 font-semibold">
+                                                        No phone on file
+                                                    </span>
+                                                )}{" "}
+                                                · <span className="capitalize">{m.role}</span>
+                                            </p>
+                                        </div>
+                                        <span
+                                            title={memberStatus.detail}
+                                            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${memberStatus.badgeClass}`}
+                                        >
+                                            <span className={`h-1.5 w-1.5 rounded-full ${memberStatus.dotClass}`} />
+                                            {memberStatus.label}
+                                        </span>
+                                    </button>
+                                );
+                            })
                         )}
                     </div>
                     <div className="border-t border-slate-800 pt-1.5 flex justify-between items-center text-[11px]">
@@ -1947,6 +2023,7 @@ type FormProps = {
     event: Event | null;
     otherEvents: Event[];
     members: OrgMember[];
+    memberStatusByUid: Record<string, ResolvedMemberStatus>;
     contacts: OrgContact[];
     canCreateContact: boolean;
     onSave: (data: Omit<Event, "id">, id?: string) => void;
@@ -1954,7 +2031,17 @@ type FormProps = {
     onClose: () => void;
 };
 
-function EventForm({ event, otherEvents, members, contacts, canCreateContact, onSave, onDelete, onClose }: FormProps) {
+function EventForm({
+    event,
+    otherEvents,
+    members,
+    memberStatusByUid,
+    contacts,
+    canCreateContact,
+    onSave,
+    onDelete,
+    onClose
+}: FormProps) {
     const [title, setTitle] = useState(event?.title ?? "");
     const [renterContactId, setRenterContactId] = useState<string | undefined>(event?.renterContactId);
     const [renterName, setRenterName] = useState(event?.renterName ?? "");
@@ -2201,6 +2288,7 @@ function EventForm({ event, otherEvents, members, contacts, canCreateContact, on
                             selectedName={primaryName}
                             selectedPhone={primaryPhone}
                             members={members}
+                            statusByUid={memberStatusByUid}
                             excludeUid={backupUid}
                             onChange={(m) => {
                                 setPrimaryUid(m.uid);
@@ -2215,6 +2303,7 @@ function EventForm({ event, otherEvents, members, contacts, canCreateContact, on
                             selectedName={backupName}
                             selectedPhone={backupPhone}
                             members={members}
+                            statusByUid={memberStatusByUid}
                             excludeUid={primaryUid}
                             isOptional={true}
                             onChange={(m) => {
