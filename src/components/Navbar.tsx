@@ -450,12 +450,39 @@ export default function Navbar() {
                                         : "bg-slate-500"
                                 }`}
                             />
-                            <span>
-                                {userProfile.enableWebCalls !== false
-                                    ? userProfile.webStatus === "idle"
-                                        ? "Idle: Cell First"
-                                        : "Web Calls: On"
-                                    : "Calls: Cell Only"}
+                            <span className="inline-grid place-items-center">
+                                <span
+                                    className={`col-start-1 row-start-1 ${
+                                        userProfile.enableWebCalls !== false && userProfile.webStatus === "idle"
+                                            ? ""
+                                            : "invisible"
+                                    }`}
+                                    aria-hidden={
+                                        !(userProfile.enableWebCalls !== false && userProfile.webStatus === "idle")
+                                    }
+                                >
+                                    Idle: Cell First
+                                </span>
+                                <span
+                                    className={`col-start-1 row-start-1 ${
+                                        userProfile.enableWebCalls !== false && userProfile.webStatus !== "idle"
+                                            ? ""
+                                            : "invisible"
+                                    }`}
+                                    aria-hidden={
+                                        !(userProfile.enableWebCalls !== false && userProfile.webStatus !== "idle")
+                                    }
+                                >
+                                    Web Calls: On
+                                </span>
+                                <span
+                                    className={`col-start-1 row-start-1 ${
+                                        userProfile.enableWebCalls === false ? "" : "invisible"
+                                    }`}
+                                    aria-hidden={userProfile.enableWebCalls !== false}
+                                >
+                                    Calls: Cell Only
+                                </span>
                             </span>
                         </button>
 

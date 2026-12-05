@@ -1,7 +1,8 @@
 import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
+import type { UserRecord } from "firebase-admin/auth";
 import { auth, db } from "./firebase.js";
 import { isEventCurrentlyActive } from "./routes/events.js";
-import { getTwilioClient } from "./twilio.js";
+import { getPhoneNumbers, getTwilioClient } from "./twilio.js";
 import { normalizePhoneNumber } from "./utils/phone.js";
 import { recordAuditLog } from "./auditLog.js";
 
@@ -189,10 +190,233 @@ export async function updateSmsOptOutStatus(tenantId: string, phone: string, opt
             tenantId,
             phone: normalized,
             optedOut,
+            optedIn: optedOut ? false : true,
+            memberOptInPending: false,
+            ...(optedOut ? {} : { optedInAt: new Date() }),
             updatedAt: new Date()
         },
         { merge: true }
     );
+}
+
+export type SmsOptInStatus = "opted_in" | "pending" | "opted_out" | "not_sent";
+
+export function computeMemberPhoneVerified(params: {
+    normalizedPhone: string | null;
+    memberData?: Record<string, unknown> | null;
+    userData?: Record<string, unknown> | null;
+    authUser?: UserRecord | null;
+    smsContactData?: Record<string, unknown> | null;
+}): boolean {
+    const { normalizedPhone, memberData, userData, authUser, smsContactData } = params;
+    if (!normalizedPhone) return false;
+    if (smsContactData?.optedOut === true) return false;
+    if (smsContactData?.optedIn === true) return true;
+    if (memberData?.phoneVerified === true || userData?.phoneVerified === true) return true;
+    if (
+        authUser?.phoneNumber &&
+        authUser.phoneNumber === normalizedPhone &&
+        memberData?.phoneVerified !== false &&
+        userData?.phoneVerified !== false
+    ) {
+        return true;
+    }
+    return false;
+}
+
+export function computeMemberSmsOptInStatus(
+    smsContactData: Record<string, unknown> | null | undefined,
+    isPhoneVerified: boolean
+): SmsOptInStatus {
+    if (smsContactData?.optedOut === true) return "opted_out";
+    if (smsContactData?.optedIn === true || isPhoneVerified) return "opted_in";
+    if (smsContactData?.memberOptInPending === true || smsContactData?.memberOptInSentAt) return "pending";
+    return "not_sent";
+}
+
+/**
+ * Verifies whether sending SMS to `phone` within `tenantId` satisfies A2P 10DLC opt-in
+ * and team-member phone verification rules.
+ */
+export async function checkSmsSendAllowedForRecipient(
+    tenantId: string,
+    phone: string
+): Promise<{ allowed: boolean; reason?: string }> {
+    const normalized = normalizePhoneNumber(phone) ?? phone.trim();
+    if (!normalized) {
+        return { allowed: false, reason: "Invalid recipient phone number." };
+    }
+
+    const contactSnap = await db.collection("sms_contacts").doc(contactDocId(tenantId, normalized)).get();
+    const contactData = contactSnap.exists ? contactSnap.data()! : null;
+
+    if (contactData?.optedOut === true) {
+        return {
+            allowed: false,
+            reason: "This recipient opted out of SMS (replied STOP). They must reply START or YES before receiving messages."
+        };
+    }
+
+    // If this number belongs to a team member in this tenant, require phone verification or explicit SMS opt-in
+    const membersSnap = await db
+        .collection("tenants")
+        .doc(tenantId)
+        .collection("members")
+        .where("phoneNumber", "==", normalized)
+        .get();
+
+    if (!membersSnap.empty) {
+        const activeMemberDocs = membersSnap.docs.filter((d) => !d.data().isDeleted);
+        if (activeMemberDocs.length > 0) {
+            let hasAnyVerified = false;
+            for (const mDoc of activeMemberDocs) {
+                const mData = mDoc.data();
+                const [uSnap, authUser] = await Promise.all([
+                    db.collection("users").doc(mDoc.id).get(),
+                    auth.getUser(mDoc.id).catch(() => null)
+                ]);
+                const verified = computeMemberPhoneVerified({
+                    normalizedPhone: normalized,
+                    memberData: mData,
+                    userData: uSnap.exists ? uSnap.data()! : null,
+                    authUser,
+                    smsContactData: contactData
+                });
+                if (verified) {
+                    hasAnyVerified = true;
+                    break;
+                }
+            }
+            if (!hasAnyVerified) {
+                return {
+                    allowed: false,
+                    reason: "For A2P 10DLC compliance, texting this team member is restricted until they verify their phone number in Account Settings or reply YES / START to their opt-in SMS."
+                };
+            }
+        }
+    }
+
+    return { allowed: true };
+}
+
+/**
+ * Marks a member phone number as opted-in and verified for SMS after inbound START / YES.
+ */
+export async function markMemberPhoneOptedIn(tenantId: string, phone: string): Promise<void> {
+    const normalized = normalizePhoneNumber(phone) ?? phone.trim();
+    if (!normalized) return;
+
+    await updateSmsOptOutStatus(tenantId, normalized, false);
+
+    const now = new Date();
+    const membersSnap = await db
+        .collection("tenants")
+        .doc(tenantId)
+        .collection("members")
+        .where("phoneNumber", "==", normalized)
+        .get();
+
+    if (membersSnap.empty) return;
+
+    const batch = db.batch();
+    for (const mDoc of membersSnap.docs) {
+        if (mDoc.data().isDeleted) continue;
+        batch.set(mDoc.ref, { phoneVerified: true, updatedAt: now }, { merge: true });
+        batch.set(db.collection("users").doc(mDoc.id), { phoneVerified: true, updatedAt: now }, { merge: true });
+    }
+    await batch.commit();
+}
+
+/**
+ * Sends the initial A2P 10DLC member onboarding & opt-in request SMS when adding a new member
+ * with an unverified phone number.
+ */
+export async function sendMemberOptInSms(params: {
+    tenantId: string;
+    memberUid: string;
+    memberName: string;
+    memberRole: string;
+    phoneNumber: string;
+    actorUid?: string | null;
+}): Promise<{ sent: boolean; sid?: string; reason?: string }> {
+    const normalized = normalizePhoneNumber(params.phoneNumber);
+    if (!normalized) {
+        return { sent: false, reason: "Invalid phone number format." };
+    }
+
+    const tenantDoc = await db.collection("tenants").doc(params.tenantId).get();
+    if (!tenantDoc.exists) {
+        return { sent: false, reason: "Organization not found." };
+    }
+
+    const tenantData = tenantDoc.data()!;
+    const tenantNumbers = getPhoneNumbers(tenantData.phoneNumbers);
+    if (tenantNumbers.length === 0) {
+        return { sent: false, reason: "Organization does not have an active Twilio phone number yet." };
+    }
+
+    const orgNumber = tenantNumbers[0];
+    const cleanOrg =
+        typeof tenantData.name === "string" && tenantData.name.trim() ? tenantData.name.trim() : "PartyLine";
+
+    const contactRef = db.collection("sms_contacts").doc(contactDocId(params.tenantId, normalized));
+    const contactSnap = await contactRef.get();
+    const contactData = contactSnap.exists ? contactSnap.data()! : null;
+    if (contactData?.optedOut === true) {
+        return { sent: false, reason: "Recipient has previously opted out via STOP." };
+    }
+
+    const cleanName = params.memberName.trim();
+    const greeting = cleanName ? `Hi ${cleanName}, ` : "";
+    const body =
+        `${greeting}${cleanOrg} added you to PartyLine as a ${params.memberRole} for shared phone routing & shift alerts. ` +
+        `Create or sign in to your account at https://partyline.lucasbacchi.com/login to set up and verify your profile. ` +
+        `To opt in to receive shift & support SMS notifications, reply YES or START. ` +
+        `Reply STOP to opt out or HELP for help. Msg freq varies; msg & data rates may apply.`;
+
+    const sent = await getTwilioClient().messages.create({
+        from: orgNumber,
+        to: normalized,
+        body: body.slice(0, 1600)
+    });
+
+    await logRelaySmsEvent({
+        sid: sent.sid,
+        from: orgNumber,
+        to: normalized,
+        body,
+        tenantId: params.tenantId,
+        extra: { memberOptInInvite: true, targetUid: params.memberUid }
+    });
+
+    void recordAuditLog({
+        category: "twilio",
+        action: "sms.member_optin_invite",
+        summary: `Sent A2P 10DLC member opt-in & sign-in SMS to ${normalized}`,
+        actorUid: params.actorUid ?? null,
+        tenantId: params.tenantId,
+        tenantName: cleanOrg,
+        targetId: sent.sid,
+        source: "backend",
+        metadata: { targetUid: params.memberUid, to: normalized, from: orgNumber }
+    });
+
+    const now = new Date();
+    await contactRef.set(
+        {
+            tenantId: params.tenantId,
+            phone: normalized,
+            role: "host",
+            hasReceivedIntro: true,
+            memberOptInPending: true,
+            memberOptInSentAt: now,
+            firstContactedAt: contactData?.firstContactedAt ?? now,
+            updatedAt: now
+        },
+        { merge: true }
+    );
+
+    return { sent: true, sid: sent.sid };
 }
 
 /**
@@ -207,6 +431,10 @@ export async function maybeSendHostOnboardingSms(params: {
     hostUid: string | null;
 }): Promise<boolean> {
     const normalized = normalizePhoneNumber(params.hostPhone) ?? params.hostPhone.trim();
+    const allowedCheck = await checkSmsSendAllowedForRecipient(params.tenantId, normalized);
+    if (!allowedCheck.allowed) {
+        throw new Error(allowedCheck.reason || "Host phone is restricted from receiving SMS.");
+    }
     const ref = db.collection("sms_contacts").doc(contactDocId(params.tenantId, normalized));
     const snap = await ref.get();
     const data = snap.exists ? snap.data()! : null;
@@ -305,6 +533,11 @@ export async function forwardExternalSmsToHost(params: {
     externalName: string | null;
     body: string;
 }): Promise<{ sid: string }> {
+    const allowedCheck = await checkSmsSendAllowedForRecipient(params.tenantId, params.hostPhone);
+    if (!allowedCheck.allowed) {
+        throw new Error(allowedCheck.reason || "Host phone has not verified or opted in to SMS.");
+    }
+
     const now = new Date();
     const docId = sessionDocId(params.tenantId, params.orgNumber, params.hostPhone);
     const sessionRef = db.collection("sms_proxy_sessions").doc(docId);

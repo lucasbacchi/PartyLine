@@ -242,6 +242,12 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     };
 
     const signOut = async () => {
+        if (user && hasUserDocRef.current) {
+            await updateDoc(doc(db, "users", user.uid), {
+                webStatus: "offline",
+                webLastActiveAt: new Date()
+            }).catch(() => {});
+        }
         await fbSignOut(auth);
         setUser(null);
         setUserProfile(EMPTY_PROFILE);

@@ -59,14 +59,22 @@ export type OrgSettings = {
     enableWebCalls?: boolean;
 };
 
+export type MemberSmsOptInStatus = "opted_in" | "pending" | "opted_out" | "not_sent";
+
 export type OrgMember = {
     uid: string;
     displayName: string;
     email: string;
     phoneNumber?: string;
+    notes?: string;
     role: TenantRole;
     active: boolean;
     joinedAt: string;
+    hasAccount?: boolean;
+    emailVerified?: boolean;
+    phoneVerified?: boolean;
+    googleLinked?: boolean;
+    smsOptInStatus?: MemberSmsOptInStatus;
 };
 
 export type OrgInvite = {
@@ -129,7 +137,9 @@ type AppContextType = {
         email: string;
         phoneNumber?: string;
         role: TenantRole;
-    }) => Promise<void>;
+        notes?: string;
+        sendOptInInvite?: boolean;
+    }) => Promise<{ optInSmsSent?: boolean; optInSmsError?: string | null }>;
     updateMember: (
         uid: string,
         updates: {
@@ -137,8 +147,11 @@ type AppContextType = {
             phoneNumber?: string;
             role?: TenantRole;
             active?: boolean;
+            notes?: string;
         }
     ) => Promise<void>;
+    resendMemberOptIn: (uid: string) => Promise<{ sent: boolean; sid?: string }>;
+    refreshMembersAuthStatus: () => Promise<void>;
     updateMemberRole: (uid: string, role: TenantRole) => Promise<void>;
     toggleMemberActive: (uid: string, active: boolean) => Promise<void>;
     removeMember: (uid: string) => Promise<void>;
@@ -200,7 +213,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const [currentTenant, setCurrentTenant] = useState<TenantInfo | null>(null);
     const [tenants, setTenants] = useState<Array<{ id: string; name: string; role: TenantRole }>>([]);
-    const [members, setMembers] = useState<OrgMember[]>([]);
+    const [rawMembers, setRawMembers] = useState<OrgMember[]>([]);
+    const [memberAuthByUid, setMemberAuthByUid] = useState<
+        Record<
+            string,
+            Pick<OrgMember, "hasAccount" | "emailVerified" | "phoneVerified" | "googleLinked" | "smsOptInStatus">
+        >
+    >({});
     const [invites, setInvites] = useState<OrgInvite[]>([]);
     const [userInvites, setUserInvites] = useState<UserInvite[]>([]);
     const [contacts, setContacts] = useState<OrgContact[]>([]);
@@ -221,7 +240,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!user) {
             setTenants([]);
             setCurrentTenant(null);
-            setMembers([]);
+            setRawMembers([]);
+            setMemberAuthByUid({});
             setInvites([]);
             setIsLoadingTenants(false);
             return;
@@ -281,7 +301,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // 2. Listen to active tenant details from Firestore: tenants/{tenantId}
     useEffect(() => {
         if (!currentTenant?.id) {
-            setMembers([]);
+            setRawMembers([]);
             setInvites([]);
             return;
         }
@@ -316,7 +336,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     // 3. Listen to live members from Firestore: tenants/{tenantId}/members
     useEffect(() => {
         if (!currentTenant?.id) {
-            setMembers([]);
+            setRawMembers([]);
+            setMemberAuthByUid({});
             return;
         }
 
@@ -341,13 +362,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                             displayName: data.displayName || "Member",
                             email: data.email || "",
                             phoneNumber: data.phoneNumber || "",
+                            notes: typeof data.notes === "string" ? data.notes : "",
                             role: (data.role as TenantRole) || "member",
                             active: data.active !== false,
-                            joinedAt: joined
+                            joinedAt: joined,
+                            phoneVerified: typeof data.phoneVerified === "boolean" ? data.phoneVerified : undefined
                         };
                     });
 
-                setMembers(loadedMembers);
+                setRawMembers(loadedMembers);
                 setIsLoadingMembers(false);
             },
             (error) => {
@@ -358,6 +381,70 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         return () => unsubscribe();
     }, [currentTenant?.id]);
+
+    const refreshMembersAuthStatus = async () => {
+        if (!currentTenant?.id || !user) {
+            setMemberAuthByUid({});
+            return;
+        }
+        try {
+            const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+            const res = await fetch(`${getApiBaseUrl()}/api/tenants/${encodeURIComponent(currentTenant.id)}/members`, {
+                headers: {
+                    Authorization: `Bearer ${idToken}`,
+                    "X-Firebase-AppCheck": appCheckToken
+                }
+            });
+            if (!res.ok) return;
+            const body = (await res.json()) as {
+                members?: Array<{
+                    uid: string;
+                    hasAccount?: boolean;
+                    emailVerified?: boolean;
+                    phoneVerified?: boolean;
+                    googleLinked?: boolean;
+                    smsOptInStatus?: MemberSmsOptInStatus;
+                }>;
+            };
+            const map: Record<
+                string,
+                Pick<OrgMember, "hasAccount" | "emailVerified" | "phoneVerified" | "googleLinked" | "smsOptInStatus">
+            > = {};
+            for (const m of body.members ?? []) {
+                map[m.uid] = {
+                    hasAccount: m.hasAccount,
+                    emailVerified: m.emailVerified,
+                    phoneVerified: m.phoneVerified,
+                    googleLinked: m.googleLinked,
+                    smsOptInStatus: m.smsOptInStatus
+                };
+            }
+            setMemberAuthByUid(map);
+        } catch (err) {
+            console.warn("Unable to enrich member verification status:", err);
+        }
+    };
+
+    const memberSignature = React.useMemo(
+        () => rawMembers.map((m) => `${m.uid}:${m.phoneNumber || ""}:${m.email || ""}`).join("|"),
+        [rawMembers]
+    );
+
+    useEffect(() => {
+        if (!currentTenant?.id || !user) return;
+        void refreshMembersAuthStatus();
+    }, [currentTenant?.id, user?.uid, memberSignature]);
+
+    const members = React.useMemo(() => {
+        return rawMembers.map((m) => {
+            const enriched = memberAuthByUid[m.uid];
+            if (!enriched) return m;
+            return {
+                ...m,
+                ...enriched
+            };
+        });
+    }, [rawMembers, memberAuthByUid]);
 
     // 4. Listen to live invites for current tenant from Firestore: tenants/{tenantId}/invites
     useEffect(() => {
@@ -1001,52 +1088,53 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
     };
 
-    // 11. Add member to organization
+    // 11. Add member to organization via backend (handles Auth resolution, verification status & initial A2P opt-in SMS)
     const addMember = async (member: {
         displayName: string;
         email: string;
         phoneNumber?: string;
         role: TenantRole;
-    }) => {
-        if (!currentTenant?.id) return;
+        notes?: string;
+        sendOptInInvite?: boolean;
+    }): Promise<{ optInSmsSent?: boolean; optInSmsError?: string | null }> => {
+        if (!currentTenant?.id || !user) {
+            throw new Error("You must belong to an active organization.");
+        }
         const actorRole = requireAdminRole();
         if (ROLE_RANK[member.role] > ROLE_RANK[actorRole]) {
             throw new Error("You cannot add a member with a role higher than your own.");
         }
 
-        // Generate or resolve a member ID
-        const memberUid = `mem-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-        const now = new Date();
-
-        const normalizedPhone = member.phoneNumber?.trim()
-            ? (normalizePhoneNumber(member.phoneNumber) ?? member.phoneNumber.trim())
-            : "";
-
-        const memberData = {
-            uid: memberUid,
-            displayName: member.displayName.trim(),
-            email: member.email.trim().toLowerCase(),
-            phoneNumber: normalizedPhone,
-            role: member.role,
-            active: true,
-            joinedAt: now,
-            updatedAt: now
-        };
-
-        const memberDocRef = doc(db, "tenants", currentTenant.id, "members", memberUid);
-        await setDoc(memberDocRef, memberData);
-        void logClientAuditEvent(user, {
-            category: "member",
-            action: "member.added",
-            summary: `Added member ${memberData.displayName} (${memberData.role}) to "${currentTenant.name}"`,
-            tenantId: currentTenant.id,
-            tenantName: currentTenant.name,
-            targetId: memberUid,
-            metadata: { role: memberData.role, email: memberData.email }
+        const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+        const res = await fetch(`${getApiBaseUrl()}/api/tenants/${encodeURIComponent(currentTenant.id)}/members`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${idToken}`,
+                "X-Firebase-AppCheck": appCheckToken
+            },
+            body: JSON.stringify({
+                displayName: member.displayName.trim(),
+                email: member.email.trim().toLowerCase(),
+                phoneNumber: member.phoneNumber?.trim() || undefined,
+                role: member.role,
+                notes: member.notes?.trim() || "",
+                sendOptInInvite: member.sendOptInInvite !== false
+            })
         });
+        const body = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            optInSmsSent?: boolean;
+            optInSmsError?: string | null;
+        };
+        if (!res.ok) {
+            throw new Error(body.error || "Unable to add member.");
+        }
+        void refreshMembersAuthStatus();
+        return { optInSmsSent: body.optInSmsSent, optInSmsError: body.optInSmsError };
     };
 
-    // 12. Update member details (name, phone, role, active)
+    // 12. Update member details (name, phone, role, active, notes)
     const updateMember = async (
         uid: string,
         updates: {
@@ -1054,9 +1142,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             phoneNumber?: string;
             role?: TenantRole;
             active?: boolean;
+            notes?: string;
         }
     ) => {
-        if (!currentTenant?.id) return;
+        if (!currentTenant?.id || !user) return;
         const actorRole = requireAdminRole();
         const targetMember = members.find((m) => m.uid === uid);
         if (targetMember && ROLE_RANK[targetMember.role] > ROLE_RANK[actorRole]) {
@@ -1066,52 +1155,54 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             throw new Error("You cannot assign a role higher than your own.");
         }
 
-        const memberDocRef = doc(db, "tenants", currentTenant.id, "members", uid);
-        const dataToUpdate: Record<string, unknown> = {
-            updatedAt: new Date()
-        };
-
-        if (updates.displayName !== undefined) {
-            dataToUpdate.displayName = updates.displayName.trim();
-        }
-        if (updates.phoneNumber !== undefined) {
-            const raw = updates.phoneNumber.trim();
-            dataToUpdate.phoneNumber = raw ? (normalizePhoneNumber(raw) ?? raw) : "";
-        }
-        if (updates.role !== undefined) {
-            dataToUpdate.role = updates.role;
-        }
-        if (updates.active !== undefined) {
-            dataToUpdate.active = Boolean(updates.active);
-        }
-
-        await updateDoc(memberDocRef, dataToUpdate);
-        void logClientAuditEvent(user, {
-            category: "member",
-            action: updates.role ? "member.role_changed" : "member.updated",
-            summary: `Updated member ${targetMember?.displayName || uid} in "${currentTenant.name}"`,
-            tenantId: currentTenant.id,
-            tenantName: currentTenant.name,
-            targetId: uid,
-            metadata: { updatedFields: Object.keys(updates), role: updates.role ?? null }
-        });
-
-        // If role changed, update user's personal membership reference
-        if (updates.role !== undefined) {
-            const userMembershipRef = doc(db, "users", uid, "memberships", currentTenant.id);
-            setDoc(userMembershipRef, { role: updates.role }, { merge: true }).catch(() => {});
-        }
-
-        // If current logged-in user is editing their own record, sync profile document
-        if (user && uid === user.uid) {
-            const userProfileUpdates: Record<string, unknown> = {};
-            if (updates.displayName !== undefined) userProfileUpdates.displayName = updates.displayName.trim();
-            if (updates.phoneNumber !== undefined) userProfileUpdates.phoneNumber = dataToUpdate.phoneNumber;
-            if (Object.keys(userProfileUpdates).length > 0) {
-                const userDocRef = doc(db, "users", user.uid);
-                updateDoc(userDocRef, { ...userProfileUpdates, updatedAt: new Date() }).catch(() => {});
+        const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+        const res = await fetch(
+            `${getApiBaseUrl()}/api/tenants/${encodeURIComponent(currentTenant.id)}/members/${encodeURIComponent(uid)}`,
+            {
+                method: "PATCH",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${idToken}`,
+                    "X-Firebase-AppCheck": appCheckToken
+                },
+                body: JSON.stringify({
+                    ...(updates.displayName !== undefined ? { displayName: updates.displayName.trim() } : {}),
+                    ...(updates.phoneNumber !== undefined ? { phoneNumber: updates.phoneNumber.trim() } : {}),
+                    ...(updates.role !== undefined ? { role: updates.role } : {}),
+                    ...(updates.active !== undefined ? { active: Boolean(updates.active) } : {}),
+                    ...(updates.notes !== undefined ? { notes: updates.notes.trim() } : {})
+                })
             }
+        );
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+            throw new Error(body.error || "Unable to update team member.");
         }
+        void refreshMembersAuthStatus();
+    };
+
+    const resendMemberOptIn = async (uid: string): Promise<{ sent: boolean; sid?: string }> => {
+        if (!currentTenant?.id || !user) {
+            throw new Error("No active organization.");
+        }
+        requireAdminRole();
+        const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+        const res = await fetch(
+            `${getApiBaseUrl()}/api/tenants/${encodeURIComponent(currentTenant.id)}/members/${encodeURIComponent(uid)}/resend-optin`,
+            {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${idToken}`,
+                    "X-Firebase-AppCheck": appCheckToken
+                }
+            }
+        );
+        const body = (await res.json().catch(() => ({}))) as { sent?: boolean; sid?: string; error?: string };
+        if (!res.ok) {
+            throw new Error(body.error || "Unable to send opt-in SMS.");
+        }
+        void refreshMembersAuthStatus();
+        return { sent: Boolean(body.sent), sid: body.sid };
     };
 
     // 13. Update member role
@@ -1689,6 +1780,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 setPrimaryPhoneNumber,
                 addMember,
                 updateMember,
+                resendMemberOptIn,
+                refreshMembersAuthStatus,
                 updateMemberRole,
                 toggleMemberActive,
                 removeMember,

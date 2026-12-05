@@ -10,7 +10,12 @@ import {
     getPhoneNumbers,
     validateTwilioPhoneNumber
 } from "../twilio.js";
-import { prepareExternalOutboundSms, resolveActiveEventAndHost, syncWebReplyToHostSms } from "../smsProxy.js";
+import {
+    checkSmsSendAllowedForRecipient,
+    prepareExternalOutboundSms,
+    resolveActiveEventAndHost,
+    syncWebReplyToHostSms
+} from "../smsProxy.js";
 import { normalizePhoneNumber } from "../utils/phone.js";
 import { recordAuditLog } from "../auditLog.js";
 
@@ -325,6 +330,12 @@ router.post("/texts", requireTenantNonViewer, writeRateLimit, async (req: Reques
         }
 
         const senderUid = res.locals.user?.uid as string | undefined;
+        const recipientCheck = await checkSmsSendAllowedForRecipient(tenantId, cleanTo);
+        if (!recipientCheck.allowed) {
+            res.status(403).json({ error: recipientCheck.reason || "SMS cannot be sent to this phone number." });
+            return;
+        }
+
         let senderName = "Team Member";
         if (senderUid) {
             const [authUser, userDoc] = await Promise.all([

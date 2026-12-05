@@ -138,9 +138,14 @@ async function findConflictingUserByPhone(rawPhone: string, excludeUid: string):
 
 async function syncUserFieldsToMemberships(
     uid: string,
-    updates: { displayName?: string; email?: string; phoneNumber?: string }
+    updates: { displayName?: string; email?: string; phoneNumber?: string; phoneVerified?: boolean }
 ): Promise<void> {
-    if (updates.displayName === undefined && updates.email === undefined && updates.phoneNumber === undefined) {
+    if (
+        updates.displayName === undefined &&
+        updates.email === undefined &&
+        updates.phoneNumber === undefined &&
+        updates.phoneVerified === undefined
+    ) {
         return;
     }
 
@@ -151,11 +156,30 @@ async function syncUserFieldsToMemberships(
     if (updates.displayName !== undefined) memberPayload.displayName = updates.displayName;
     if (updates.email !== undefined) memberPayload.email = updates.email;
     if (updates.phoneNumber !== undefined) memberPayload.phoneNumber = updates.phoneNumber;
+    if (updates.phoneVerified !== undefined) memberPayload.phoneVerified = updates.phoneVerified;
 
     const batch = db.batch();
     for (const mDoc of membershipsSnap.docs) {
         const memberRef = db.collection("tenants").doc(mDoc.id).collection("members").doc(uid);
         batch.set(memberRef, memberPayload, { merge: true });
+        if (updates.phoneVerified === true && updates.phoneNumber) {
+            const smsContactRef = db
+                .collection("sms_contacts")
+                .doc(`${mDoc.id}__${updates.phoneNumber.replace(/[^+\d]/g, "")}`);
+            batch.set(
+                smsContactRef,
+                {
+                    tenantId: mDoc.id,
+                    phone: updates.phoneNumber,
+                    optedOut: false,
+                    optedIn: true,
+                    memberOptInPending: false,
+                    optedInAt: new Date(),
+                    updatedAt: new Date()
+                },
+                { merge: true }
+            );
+        }
     }
     await batch.commit();
 }
@@ -366,11 +390,15 @@ router.post("/reconcile-auth", writeRateLimit, async (req: Request, res: Respons
             await auth.updateUser(uid, { displayName: requestedName }).catch(() => {});
         }
 
+        const hasVerifiedAuthPhone = Boolean(
+            authUser.phoneNumber && resolvedPhone && authUser.phoneNumber === resolvedPhone
+        );
         const docPayload: Record<string, unknown> = {
             uid,
             displayName: resolvedName,
             email: resolvedEmail,
             phoneNumber: resolvedPhone,
+            ...(hasVerifiedAuthPhone ? { phoneVerified: true } : {}),
             doNotDisturb: existingData.doNotDisturb === true,
             notifySmsOnMissedCalls: existingData.notifySmsOnMissedCalls !== false,
             enableWebCalls: existingData.enableWebCalls !== false,
@@ -386,7 +414,8 @@ router.post("/reconcile-auth", writeRateLimit, async (req: Request, res: Respons
         await syncUserFieldsToMemberships(uid, {
             displayName: resolvedName,
             email: resolvedEmail,
-            phoneNumber: resolvedPhone
+            phoneNumber: resolvedPhone,
+            ...(hasVerifiedAuthPhone ? { phoneVerified: true } : {})
         });
 
         const freshAuth = await auth.getUser(uid).catch(() => authUser);
@@ -830,7 +859,12 @@ router.patch("/me", writeRateLimit, async (req: Request, res: Response) => {
         if (currentData.enableWebCalls === undefined) {
             firestoreUpdates.enableWebCalls = true;
         }
-        const memberSync: { displayName?: string; email?: string; phoneNumber?: string } = {};
+        const memberSync: {
+            displayName?: string;
+            email?: string;
+            phoneNumber?: string;
+            phoneVerified?: boolean;
+        } = {};
 
         if (typeof displayName === "string") {
             const cleanName = displayName.trim().slice(0, 100);
@@ -886,6 +920,8 @@ router.patch("/me", writeRateLimit, async (req: Request, res: Response) => {
                 if (!authUser.phoneNumber) {
                     firestoreUpdates.phoneNumber = "";
                     memberSync.phoneNumber = "";
+                    firestoreUpdates.phoneVerified = false;
+                    memberSync.phoneVerified = false;
                 } else {
                     res.status(400).json({
                         error: "Your verified login phone number cannot be cleared here. Use Sign-In Methods to update or unlink it."
@@ -913,6 +949,13 @@ router.patch("/me", writeRateLimit, async (req: Request, res: Response) => {
 
                 firestoreUpdates.phoneNumber = normalizedPhone;
                 memberSync.phoneNumber = normalizedPhone;
+                if (authUser.phoneNumber && authUser.phoneNumber === normalizedPhone) {
+                    firestoreUpdates.phoneVerified = true;
+                    memberSync.phoneVerified = true;
+                } else {
+                    firestoreUpdates.phoneVerified = false;
+                    memberSync.phoneVerified = false;
+                }
             }
         }
 
@@ -949,6 +992,8 @@ router.patch("/me", writeRateLimit, async (req: Request, res: Response) => {
         ) {
             firestoreUpdates.phoneNumber = authUser.phoneNumber;
             memberSync.phoneNumber = authUser.phoneNumber;
+            firestoreUpdates.phoneVerified = true;
+            memberSync.phoneVerified = true;
         }
 
         if (Object.keys(authUpdates).length > 0) {

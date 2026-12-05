@@ -18,6 +18,7 @@ import {
 import {
     forwardExternalSmsToHost,
     handleHostProxySms,
+    markMemberPhoneOptedIn,
     maybeSendHostOnboardingSms,
     prepareExternalOutboundSms,
     resolveActiveEventAndHost,
@@ -1045,8 +1046,11 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
             await updateSmsOptOutStatus(matchedTenantId, normalizedFrom, true);
             proxyStatus = "opt_out_updated";
         } else if (matchedTenantId && startKeywords.has(upperBody)) {
-            await updateSmsOptOutStatus(matchedTenantId, normalizedFrom, false);
+            await markMemberPhoneOptedIn(matchedTenantId, normalizedFrom);
             proxyStatus = "opt_out_updated";
+            response.message(
+                `${tenantName} via PartyLine: You are now opted in to receive SMS alerts and support messages. Reply HELP for commands or STOP to opt out.`
+            );
         } else if (matchedTenantId) {
             // 3. Resolve current active event and on-duty host
             const activeEvent = await resolveActiveEventAndHost(matchedTenantId);

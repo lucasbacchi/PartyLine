@@ -67,3 +67,21 @@ export function formatPhoneDisplay(phone: string): string {
 
     return normalized;
 }
+
+/**
+ * Formats an E.164 US/Canada phone number without country code as (XXX) XXX-XXXX.
+ * Falls back to normalized international format for non-+1 numbers.
+ */
+export function formatPhoneLocalDisplay(phone: string): string {
+    const normalized = normalizePhoneNumber(phone);
+    if (!normalized) return phone;
+
+    if (normalized.startsWith("+1") && normalized.length === 12) {
+        const area = normalized.slice(2, 5);
+        const prefix = normalized.slice(5, 8);
+        const line = normalized.slice(8);
+        return `(${area}) ${prefix}-${line}`;
+    }
+
+    return normalized;
+}
