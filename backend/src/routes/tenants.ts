@@ -129,11 +129,13 @@ router.post("/", writeRateLimit, async (req: Request, res: Response) => {
                 "Thank you for calling PartyLine. Connecting your call to our on-duty team member...",
             fallbackAction: settings?.fallbackAction ?? "voicemail",
             fallbackPhone: settings?.fallbackPhone ?? "",
+            fallbackMemberUid: settings?.fallbackMemberUid ?? "",
             smsAutoReplyEnabled: settings?.smsAutoReplyEnabled !== false,
             smsAutoReplyMessage:
                 settings?.smsAutoReplyMessage ??
                 "Thank you for reaching out to PartyLine! A host on duty has received your message and will reply shortly.",
-            timezone: settings?.timezone ?? "America/New_York"
+            timezone: settings?.timezone ?? "America/New_York",
+            enableWebCalls: settings?.enableWebCalls !== false
         };
 
         const now = new Date();
@@ -264,17 +266,40 @@ router.patch("/:tenantId", requireTenantAdmin, writeRateLimit, async (req: Reque
             const tenantDoc = await db.collection("tenants").doc(tenantId).get();
             const currentSettings = tenantDoc.data()?.settings ?? {};
 
+            const validFallbackActions = new Set(["voicemail", "member", "forward", "hangup"]);
+            let cleanFallbackPhone: string | undefined;
+            if (typeof settings.fallbackPhone === "string") {
+                const trimmed = settings.fallbackPhone.trim();
+                if (!trimmed) {
+                    cleanFallbackPhone = "";
+                } else {
+                    const normalized = normalizePhoneNumber(trimmed);
+                    if (!normalized) {
+                        res.status(400).json({ error: "Fallback forwarding phone number must be valid." });
+                        return;
+                    }
+                    cleanFallbackPhone = normalized;
+                }
+            }
+
             updates.settings = {
                 ...currentSettings,
                 ...(typeof settings.routingStrategy === "string" && { routingStrategy: settings.routingStrategy }),
                 ...(settings.ringTimeoutSeconds !== undefined && {
-                    ringTimeoutSeconds: Math.max(10, Math.min(120, Number(settings.ringTimeoutSeconds)))
+                    ringTimeoutSeconds: Math.max(10, Math.min(60, Number(settings.ringTimeoutSeconds)))
                 }),
                 ...(typeof settings.answerMessage === "string" && {
                     answerMessage: settings.answerMessage.trim().slice(0, 1000)
                 }),
-                ...(typeof settings.fallbackAction === "string" && { fallbackAction: settings.fallbackAction }),
-                ...(typeof settings.fallbackPhone === "string" && { fallbackPhone: settings.fallbackPhone.trim() }),
+                ...(typeof settings.fallbackAction === "string" &&
+                    validFallbackActions.has(settings.fallbackAction) && {
+                        fallbackAction: settings.fallbackAction
+                    }),
+                ...(cleanFallbackPhone !== undefined && { fallbackPhone: cleanFallbackPhone }),
+                ...(typeof settings.fallbackMemberUid === "string" && {
+                    fallbackMemberUid: settings.fallbackMemberUid.trim().slice(0, 128)
+                }),
+                ...(typeof settings.enableWebCalls === "boolean" && { enableWebCalls: settings.enableWebCalls }),
                 ...(typeof settings.smsAutoReplyEnabled === "boolean" && {
                     smsAutoReplyEnabled: settings.smsAutoReplyEnabled
                 }),

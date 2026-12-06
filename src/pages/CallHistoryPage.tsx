@@ -5,8 +5,16 @@ import { useApp, type OrgContact } from "../context/AppContext";
 import { useWebRTCCall } from "../context/WebRTCCallContext";
 import { db } from "../firebase";
 import { collection, onSnapshot } from "firebase/firestore";
-import { fetchTwilioCalls, sendTwilioText, formatHistoryTimestamp, type TwilioCallHistoryItem } from "../twilioHistory";
+import type { User } from "firebase/auth";
+import {
+    fetchTwilioCalls,
+    fetchRecordingAudioBlobUrl,
+    sendTwilioText,
+    formatHistoryTimestamp,
+    type TwilioCallHistoryItem
+} from "../twilioHistory";
 import { findContactByPhone, getContactDisplayName, phonesMatch } from "../utils/contacts";
+import { formatPhoneDisplay } from "../utils/phone";
 import { type Event, findMatchingEvent } from "./EventsPage";
 import {
     IconAddressBook,
@@ -29,16 +37,102 @@ export function meta() {
     ];
 }
 
-type ViewMode = "caller" | "date";
+type ViewMode = "caller" | "date" | "voicemails";
 
 type CallerThread = {
     callerNumber: string;
     contactName?: string;
     totalCalls: number;
     missedCalls: number;
+    voicemailCount: number;
     lastCall: TwilioCallHistoryItem;
     calls: TwilioCallHistoryItem[];
 };
+
+function CallRecordingPlayer({
+    user,
+    tenantId,
+    call
+}: {
+    user: User | null;
+    tenantId?: string;
+    call: TwilioCallHistoryItem;
+}) {
+    const [audioSrc, setAudioSrc] = useState<string | null>(null);
+    const [isLoadingAudio, setIsLoadingAudio] = useState(false);
+    const [audioError, setAudioError] = useState<string | null>(null);
+
+    useEffect(() => {
+        if (!call.recordingSid || !user || !tenantId) {
+            setAudioSrc(call.recordingUrl ?? null);
+            return;
+        }
+
+        const controller = new AbortController();
+        let objectUrl: string | null = null;
+        setIsLoadingAudio(true);
+        setAudioError(null);
+
+        fetchRecordingAudioBlobUrl(user, tenantId, call.recordingSid, controller.signal)
+            .then((url) => {
+                if (controller.signal.aborted) {
+                    URL.revokeObjectURL(url);
+                    return;
+                }
+                objectUrl = url;
+                setAudioSrc(url);
+            })
+            .catch((err: unknown) => {
+                if (controller.signal.aborted) return;
+                if (call.recordingUrl && !call.recordingUrl.includes("twilio.com")) {
+                    setAudioSrc(call.recordingUrl);
+                } else {
+                    setAudioError(err instanceof Error ? err.message : "Unable to load audio.");
+                }
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) setIsLoadingAudio(false);
+            });
+
+        return () => {
+            controller.abort();
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [call.recordingSid, call.recordingUrl, tenantId, user]);
+
+    return (
+        <div className="mt-2.5 rounded-xl border border-purple-500/25 bg-purple-500/5 p-3">
+            <div className="flex items-center justify-between text-xs text-purple-300 font-semibold mb-1.5">
+                <span className="flex items-center gap-1.5">
+                    <IconMicrophone className="h-3.5 w-3.5 text-purple-400" />
+                    {call.isVoicemail ? "PartyLine Voicemail" : "Call Recording"}
+                </span>
+                {call.recordingDuration !== null && call.recordingDuration !== undefined && (
+                    <span className="font-mono text-[11px] text-slate-400">{call.recordingDuration}s</span>
+                )}
+            </div>
+
+            {isLoadingAudio ? (
+                <p className="text-[11px] text-slate-400 py-1">Loading audio recording...</p>
+            ) : audioError ? (
+                <p className="text-[11px] text-amber-300 py-1">{audioError}</p>
+            ) : audioSrc ? (
+                <audio controls preload="metadata" src={audioSrc} className="w-full h-8 accent-purple-500 rounded">
+                    Your browser does not support the audio element.
+                </audio>
+            ) : null}
+
+            {call.transcriptionText && (
+                <div className="mt-2 pt-2 border-t border-purple-500/15">
+                    <p className="text-[10px] uppercase font-bold text-slate-400">Voicemail Transcript:</p>
+                    <p className="text-xs text-slate-200 italic mt-0.5 font-sans leading-relaxed">
+                        "{call.transcriptionText}"
+                    </p>
+                </div>
+            )}
+        </div>
+    );
+}
 
 function formatDayLabel(dateString: string | null): string {
     if (!dateString) return "Unknown Date";
@@ -200,6 +294,7 @@ export default function CallHistoryPage() {
             const partner = c.direction.startsWith("inbound") ? c.from : c.to;
             const resolved = partner ? resolveContactName(partner) : undefined;
             const saved = partner ? findContactByPhone(contacts, partner) : undefined;
+
             return (
                 c.from.toLowerCase().includes(q) ||
                 c.to.toLowerCase().includes(q) ||
@@ -224,6 +319,7 @@ export default function CallHistoryPage() {
             const isMissed =
                 call.direction.startsWith("inbound") &&
                 (call.status === "no-answer" || call.status === "busy" || call.status === "failed");
+            const hasRecording = Boolean(call.recordingSid || call.recordingUrl);
 
             const existing = map.get(externalPhone);
             if (!existing) {
@@ -232,12 +328,14 @@ export default function CallHistoryPage() {
                     contactName: resolveContactName(externalPhone),
                     totalCalls: 1,
                     missedCalls: isMissed ? 1 : 0,
+                    voicemailCount: hasRecording ? 1 : 0,
                     lastCall: call,
                     calls: [call]
                 });
             } else {
                 existing.totalCalls += 1;
                 if (isMissed) existing.missedCalls += 1;
+                if (hasRecording) existing.voicemailCount += 1;
                 existing.calls.push(call);
 
                 const curTime = Date.parse(existing.lastCall.createdAt || existing.lastCall.startedAt || "") || 0;
@@ -323,6 +421,15 @@ export default function CallHistoryPage() {
         });
     }, [activeCallerThread]);
 
+    const recordingCalls = useMemo(
+        () => filteredCalls.filter((c) => Boolean(c.recordingSid || c.recordingUrl)),
+        [filteredCalls]
+    );
+    const totalVoicemailCount = useMemo(
+        () => calls.filter((c) => Boolean(c.recordingSid || c.recordingUrl)).length,
+        [calls]
+    );
+
     return (
         <>
             <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 flex flex-col">
@@ -342,7 +449,7 @@ export default function CallHistoryPage() {
 
                     {/* View mode toggle */}
                     <div className="flex items-center gap-2">
-                        <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-1">
+                        <div className="inline-flex flex-wrap rounded-xl border border-slate-800 bg-slate-900 p-1">
                             <button
                                 type="button"
                                 onClick={() => setViewMode("caller")}
@@ -367,6 +474,18 @@ export default function CallHistoryPage() {
                                 <IconCalendar className="h-3.5 w-3.5" />
                                 By Date & Event
                             </button>
+                            <button
+                                type="button"
+                                onClick={() => setViewMode("voicemails")}
+                                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                                    viewMode === "voicemails"
+                                        ? "bg-purple-600 text-white shadow"
+                                        : "text-slate-400 hover:text-white"
+                                }`}
+                            >
+                                <IconMicrophone className="h-3.5 w-3.5" />
+                                Voicemails ({totalVoicemailCount})
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -378,7 +497,7 @@ export default function CallHistoryPage() {
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Search calls by phone number or status..."
+                        placeholder="Search calls, voicemails, transcripts, or contacts..."
                         className="w-full rounded-xl border border-slate-800 bg-slate-900 pl-10 pr-4 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
                     />
                     {searchQuery && (
@@ -455,13 +574,19 @@ export default function CallHistoryPage() {
                                                         {thread.callerNumber}
                                                     </p>
                                                 )}
-                                                <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
+                                                <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
                                                     <span>
                                                         {thread.totalCalls} call{thread.totalCalls === 1 ? "" : "s"}
                                                     </span>
                                                     {thread.missedCalls > 0 && (
                                                         <span className="text-red-400 font-semibold">
                                                             · {thread.missedCalls} missed
+                                                        </span>
+                                                    )}
+                                                    {thread.voicemailCount > 0 && (
+                                                        <span className="inline-flex items-center gap-1 rounded bg-purple-500/15 border border-purple-500/30 px-1.5 py-0.2 text-[10px] font-semibold text-purple-300">
+                                                            <IconMicrophone className="h-2.5 w-2.5" />
+                                                            {thread.voicemailCount}
                                                         </span>
                                                     )}
                                                 </div>
@@ -624,40 +749,12 @@ export default function CallHistoryPage() {
                                                     </div>
 
                                                     {/* Voicemail or Call Recording Audio Player */}
-                                                    {call.recordingUrl && (
-                                                        <div className="mt-2.5 rounded-xl border border-purple-500/20 bg-purple-500/5 p-3">
-                                                            <div className="flex items-center justify-between text-xs text-purple-300 font-semibold mb-1.5">
-                                                                <span className="flex items-center gap-1.5">
-                                                                    <IconMicrophone className="h-3.5 w-3.5 text-purple-400" />
-                                                                    {call.isVoicemail
-                                                                        ? "PartyLine Voicemail"
-                                                                        : "Call Recording"}
-                                                                </span>
-                                                                {call.recordingDuration && (
-                                                                    <span className="font-mono text-[11px] text-slate-400">
-                                                                        {call.recordingDuration}s
-                                                                    </span>
-                                                                )}
-                                                            </div>
-                                                            <audio
-                                                                controls
-                                                                preload="metadata"
-                                                                className="w-full h-8 accent-purple-500 rounded"
-                                                            >
-                                                                <source src={call.recordingUrl} type="audio/mpeg" />
-                                                                Your browser does not support the audio element.
-                                                            </audio>
-                                                            {call.transcriptionText && (
-                                                                <div className="mt-2 pt-2 border-t border-purple-500/10">
-                                                                    <p className="text-[10px] uppercase font-bold text-slate-400">
-                                                                        Voicemail Transcript:
-                                                                    </p>
-                                                                    <p className="text-xs text-slate-200 italic mt-0.5 font-sans leading-relaxed">
-                                                                        "{call.transcriptionText}"
-                                                                    </p>
-                                                                </div>
-                                                            )}
-                                                        </div>
+                                                    {(call.recordingSid || call.recordingUrl) && (
+                                                        <CallRecordingPlayer
+                                                            user={user}
+                                                            tenantId={currentTenant?.id}
+                                                            call={call}
+                                                        />
                                                     )}
                                                 </div>
                                             );
@@ -712,7 +809,7 @@ export default function CallHistoryPage() {
                             )}
                         </div>
                     </div>
-                ) : (
+                ) : viewMode === "date" ? (
                     /* DATE & EVENT VIEW */
                     <div className="space-y-6">
                         {Array.from(groupedByDateAndEvent.entries()).map(([dayLabel, eventMap]) => (
@@ -856,43 +953,12 @@ export default function CallHistoryPage() {
                                                             </div>
 
                                                             {/* Voicemail or Call Recording Audio Player */}
-                                                            {call.recordingUrl && (
-                                                                <div className="mt-3 rounded-xl border border-purple-500/20 bg-purple-500/5 p-3">
-                                                                    <div className="flex items-center justify-between text-xs text-purple-300 font-semibold mb-1.5">
-                                                                        <span className="flex items-center gap-1.5">
-                                                                            <IconMicrophone className="h-3.5 w-3.5 text-purple-400" />
-                                                                            {call.isVoicemail
-                                                                                ? "PartyLine Voicemail"
-                                                                                : "Call Recording"}
-                                                                        </span>
-                                                                        {call.recordingDuration && (
-                                                                            <span className="font-mono text-[11px] text-slate-400">
-                                                                                {call.recordingDuration}s
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    <audio
-                                                                        controls
-                                                                        preload="metadata"
-                                                                        className="w-full h-8 accent-purple-500 rounded"
-                                                                    >
-                                                                        <source
-                                                                            src={call.recordingUrl}
-                                                                            type="audio/mpeg"
-                                                                        />
-                                                                        Your browser does not support the audio element.
-                                                                    </audio>
-                                                                    {call.transcriptionText && (
-                                                                        <div className="mt-2 pt-2 border-t border-purple-500/10">
-                                                                            <p className="text-[10px] uppercase font-bold text-slate-400">
-                                                                                Voicemail Transcript:
-                                                                            </p>
-                                                                            <p className="text-xs text-slate-200 italic mt-0.5 font-sans leading-relaxed">
-                                                                                "{call.transcriptionText}"
-                                                                            </p>
-                                                                        </div>
-                                                                    )}
-                                                                </div>
+                                                            {(call.recordingSid || call.recordingUrl) && (
+                                                                <CallRecordingPlayer
+                                                                    user={user}
+                                                                    tenantId={currentTenant?.id}
+                                                                    call={call}
+                                                                />
                                                             )}
 
                                                             {/* Inline SMS Reply Box */}
@@ -951,6 +1017,154 @@ export default function CallHistoryPage() {
                                 })}
                             </div>
                         ))}
+                    </div>
+                ) : (
+                    /* VOICEMAILS & RECORDINGS VIEW */
+                    <div className="space-y-4">
+                        {recordingCalls.length === 0 ? (
+                            <div className="rounded-2xl border border-dashed border-slate-800 p-12 text-center text-xs text-slate-400">
+                                No voicemails or call recordings found yet.
+                            </div>
+                        ) : (
+                            recordingCalls.map((call) => {
+                                const isInbound = call.direction.startsWith("inbound");
+                                const partnerPhone = isInbound ? call.from : call.to;
+                                const partnerName = resolveContactName(partnerPhone) || call.callerName || undefined;
+                                const matchedEvent =
+                                    (call.eventId && events.find((e) => e.id === call.eventId)) ||
+                                    findMatchingEvent(events, call.createdAt || call.startedAt);
+                                const isReplyingInline = activeInlineSmsId === call.sid;
+
+                                return (
+                                    <div
+                                        key={call.sid}
+                                        className="rounded-2xl border border-purple-500/20 bg-slate-900 p-5 shadow-lg space-y-3"
+                                    >
+                                        <div className="flex flex-wrap items-start justify-between gap-3">
+                                            <div>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="inline-flex items-center gap-1 rounded-full border border-purple-500/30 bg-purple-500/15 px-2.5 py-0.5 text-[10px] font-bold uppercase text-purple-300">
+                                                        <IconMicrophone className="h-3 w-3" />
+                                                        {call.isVoicemail ? "Voicemail" : "Recording"}
+                                                    </span>
+                                                    <span className="font-semibold text-sm text-white">
+                                                        {partnerName || formatPhoneDisplay(partnerPhone)}
+                                                    </span>
+                                                    {partnerName && (
+                                                        <span className="font-mono text-xs text-slate-400">
+                                                            {formatPhoneDisplay(partnerPhone)}
+                                                        </span>
+                                                    )}
+                                                    <ContactActionIcons
+                                                        phoneNumber={partnerPhone}
+                                                        fallbackName={partnerName}
+                                                        eventContext={matchedEvent?.title}
+                                                        showCall={false}
+                                                        showMessage={false}
+                                                        onOpenSaveModal={(prefill) => setSaveContactTarget(prefill)}
+                                                        onOpenViewModal={(c) => setViewContactTarget(c)}
+                                                    />
+                                                </div>
+                                                {matchedEvent && (
+                                                    <p className="mt-1 flex items-center gap-1 text-xs text-purple-300 font-medium">
+                                                        <IconCalendar className="h-3.5 w-3.5" />
+                                                        During Event: {matchedEvent.title} (Host:{" "}
+                                                        {matchedEvent.primaryName})
+                                                    </p>
+                                                )}
+                                                <p className="mt-1 font-mono text-[11px] text-slate-400">
+                                                    {formatPhoneDisplay(call.from)} → {formatPhoneDisplay(call.to)}
+                                                </p>
+                                            </div>
+
+                                            <div className="flex flex-col items-end gap-1.5">
+                                                <time className="text-xs text-slate-400">
+                                                    {formatHistoryTimestamp(call.createdAt || call.startedAt)}
+                                                </time>
+                                                {!isViewer && (
+                                                    <div className="flex items-center gap-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                startCall(
+                                                                    partnerPhone,
+                                                                    partnerName,
+                                                                    matchedEvent?.title
+                                                                )
+                                                            }
+                                                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/20 transition cursor-pointer"
+                                                        >
+                                                            <IconPhone className="h-3 w-3" />
+                                                            Call Back
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                if (isReplyingInline) {
+                                                                    setActiveInlineSmsId(null);
+                                                                } else {
+                                                                    setActiveInlineSmsId(call.sid);
+                                                                    setSmsText("");
+                                                                }
+                                                            }}
+                                                            className="inline-flex items-center gap-1 rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-1 text-[11px] font-semibold text-blue-300 hover:bg-blue-500/20 transition"
+                                                        >
+                                                            <IconSend className="h-3 w-3" />
+                                                            Send SMS
+                                                        </button>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        <CallRecordingPlayer user={user} tenantId={currentTenant?.id} call={call} />
+
+                                        {isReplyingInline && (
+                                            <form
+                                                onSubmit={(e) => {
+                                                    e.preventDefault();
+                                                    handleSendSms(partnerPhone, smsText);
+                                                }}
+                                                className="rounded-xl border border-slate-700 bg-slate-950 p-3 space-y-2"
+                                            >
+                                                <p className="text-[11px] text-slate-300 font-medium">
+                                                    Send text message to{" "}
+                                                    <span className="font-mono text-white">
+                                                        {formatPhoneDisplay(partnerPhone)}
+                                                    </span>
+                                                    :
+                                                </p>
+                                                <div className="flex items-end gap-2">
+                                                    <textarea
+                                                        rows={2}
+                                                        value={smsText}
+                                                        onChange={(e) => setSmsText(e.target.value)}
+                                                        placeholder="Type your message..."
+                                                        className="w-full resize-none rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                                                    />
+                                                    <div className="flex flex-col gap-1.5 shrink-0">
+                                                        <button
+                                                            type="submit"
+                                                            disabled={isSendingSms || !smsText.trim()}
+                                                            className="rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 disabled:opacity-40"
+                                                        >
+                                                            {isSendingSms ? "Sending..." : "Send"}
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setActiveInlineSmsId(null)}
+                                                            className="rounded-lg px-2 py-1 text-[11px] text-slate-400 hover:text-white"
+                                                        >
+                                                            Cancel
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            </form>
+                                        )}
+                                    </div>
+                                );
+                            })
+                        )}
                     </div>
                 )}
             </main>

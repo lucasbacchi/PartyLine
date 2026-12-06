@@ -1,12 +1,13 @@
 import { Router, type Request, type Response } from "express";
 import twilio from "twilio";
-import { auth, db } from "../firebase.js";
+import { auth, db, storage } from "../firebase.js";
 import { requireTenantMember, requireTenantNonViewer, getTenantIdParam } from "../middleware/tenantAuth.js";
 import { writeRateLimit } from "../middleware/rateLimit.js";
 import {
     getTwilioClient,
     getTwilioConfig,
     getTwilioTwimlAppSid,
+    getTwilioWebhookAuthToken,
     getPhoneNumbers,
     validateTwilioPhoneNumber
 } from "../twilio.js";
@@ -30,10 +31,13 @@ type CallHistoryItem = {
     duration: number | null;
     createdAt: string | null;
     startedAt: string | null;
+    recordingSid?: string | null;
     recordingUrl?: string | null;
     recordingDuration?: number | null;
     transcriptionText?: string | null;
     isVoicemail?: boolean;
+    callerName?: string | null;
+    eventId?: string | null;
 };
 
 type TextHistoryItem = {
@@ -122,7 +126,15 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
         const recordingsSnap = await db.collection("recordings").where("tenantId", "==", tenantId).get();
         const recordingsByCallSid = new Map<
             string,
-            { url: string; duration: number; transcriptionText?: string; type: string }
+            {
+                recordingSid: string;
+                url: string;
+                duration: number;
+                transcriptionText?: string;
+                type: string;
+                callerName?: string | null;
+                eventId?: string | null;
+            }
         >();
 
         for (const doc of recordingsSnap.docs) {
@@ -130,10 +142,13 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
             if (data.isDeleted) continue;
             const sidKey = (data.callSid as string) || doc.id;
             recordingsByCallSid.set(sidKey, {
+                recordingSid: doc.id,
                 url: (data.storageUrl as string) || (data.url as string) || "",
                 duration: Number(data.duration) || 0,
                 transcriptionText: (data.transcriptionText as string) || "",
-                type: (data.type as string) || "voicemail"
+                type: (data.type as string) || "voicemail",
+                callerName: typeof data.callerName === "string" ? data.callerName : null,
+                eventId: typeof data.eventId === "string" && data.eventId ? data.eventId : null
             });
         }
 
@@ -155,10 +170,13 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
                     duration: duration !== null && Number.isFinite(duration) ? duration : null,
                     createdAt: call.dateCreated?.toISOString() ?? null,
                     startedAt: call.startTime?.toISOString() ?? null,
+                    recordingSid: recording?.recordingSid || null,
                     recordingUrl: recording?.url || null,
                     recordingDuration: recording?.duration || null,
                     transcriptionText: recording?.transcriptionText || null,
-                    isVoicemail: recording?.type === "voicemail"
+                    isVoicemail: recording?.type === "voicemail",
+                    callerName: recording?.callerName || null,
+                    eventId: recording?.eventId || null
                 });
             }
         }
@@ -183,10 +201,13 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
                     duration: Number(data.duration) || 0,
                     createdAt,
                     startedAt: createdAt,
+                    recordingSid: doc.id,
                     recordingUrl: (data.storageUrl as string) || (data.url as string) || null,
                     recordingDuration: Number(data.duration) || null,
                     transcriptionText: (data.transcriptionText as string) || null,
-                    isVoicemail: data.type === "voicemail"
+                    isVoicemail: data.type === "voicemail",
+                    callerName: typeof data.callerName === "string" ? data.callerName : null,
+                    eventId: typeof data.eventId === "string" && data.eventId ? data.eventId : null
                 });
             }
         }
@@ -198,6 +219,117 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
     } catch (error) {
         console.error("Twilio call history fetch failed", error);
         res.status(502).json({ error: "Unable to fetch call history from Twilio." });
+    }
+});
+
+// Stream voicemail / call recording MP3 securely for authenticated tenant members
+router.get("/recordings/:recordingSid/audio", requireTenantMember, async (req: Request, res: Response) => {
+    try {
+        const tenantId = getTenantIdParam(req);
+        const recordingSid = String(req.params.recordingSid || "").trim();
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(recordingSid)) {
+            res.status(400).json({ error: "Invalid recording ID." });
+            return;
+        }
+
+        const recDoc = await db.collection("recordings").doc(recordingSid).get();
+        if (!recDoc.exists) {
+            res.status(404).json({ error: "Recording not found." });
+            return;
+        }
+        const recData = recDoc.data()!;
+        if (recData.isDeleted || recData.tenantId !== tenantId) {
+            res.status(404).json({ error: "Recording not found for this organization." });
+            return;
+        }
+
+        let audioBuffer: Buffer | null = null;
+        let contentType = "audio/mpeg";
+
+        const storagePath =
+            typeof recData.storagePath === "string" && recData.storagePath.trim()
+                ? recData.storagePath.trim()
+                : `tenants/${tenantId}/recordings/${recordingSid}.mp3`;
+
+        try {
+            const file = storage.bucket().file(storagePath);
+            const [exists] = await file.exists();
+            if (exists) {
+                const [downloaded] = await file.download();
+                audioBuffer = downloaded;
+                const [metadata] = await file.getMetadata().catch(() => [null]);
+                if (metadata?.contentType) {
+                    contentType = metadata.contentType;
+                }
+            }
+        } catch (storageErr) {
+            console.warn(`Storage fetch failed for recording ${recordingSid}:`, storageErr);
+        }
+
+        if (!audioBuffer) {
+            const rawUrl =
+                (typeof recData.storageUrl === "string" && recData.storageUrl) ||
+                (typeof recData.url === "string" && recData.url) ||
+                "";
+            if (!rawUrl) {
+                res.status(404).json({ error: "Recording audio file is unavailable." });
+                return;
+            }
+            const isTwilioUrl = rawUrl.includes("twilio.com");
+            let fetchRes: globalThis.Response | null = null;
+            if (isTwilioUrl) {
+                const config = getTwilioConfig();
+                const authCandidates = [
+                    "Basic " + Buffer.from(`${config.accountSid}:${getTwilioWebhookAuthToken()}`).toString("base64"),
+                    "Basic " + Buffer.from(`${config.apiKeySid}:${config.apiKeySecret}`).toString("base64")
+                ];
+                for (const header of authCandidates) {
+                    const candidate = await fetch(rawUrl, {
+                        signal: AbortSignal.timeout(10_000),
+                        headers: { Authorization: header }
+                    });
+                    fetchRes = candidate;
+                    if (candidate.ok) break;
+                }
+            } else {
+                fetchRes = await fetch(rawUrl, { signal: AbortSignal.timeout(10_000) });
+            }
+
+            if (!fetchRes || !fetchRes.ok) {
+                res.status(404).json({ error: "Unable to retrieve recording audio." });
+                return;
+            }
+            contentType = fetchRes.headers.get("content-type")?.split(";")[0]?.trim() || "audio/mpeg";
+            audioBuffer = Buffer.from(await fetchRes.arrayBuffer());
+        }
+
+        const total = audioBuffer.length;
+        const range = req.headers.range;
+        res.setHeader("Accept-Ranges", "bytes");
+        res.setHeader("Content-Type", contentType);
+        res.setHeader("Cache-Control", "private, max-age=3600");
+
+        if (range) {
+            const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+            if (match) {
+                const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+                const end = match[2] ? Math.min(total - 1, Number.parseInt(match[2], 10)) : total - 1;
+                if (start >= 0 && start <= end && end < total) {
+                    const chunk = audioBuffer.subarray(start, end + 1);
+                    res.status(206);
+                    res.setHeader("Content-Range", `bytes ${start}-${end}/${total}`);
+                    res.setHeader("Content-Length", String(chunk.length));
+                    res.send(chunk);
+                    return;
+                }
+            }
+        }
+
+        res.setHeader("Content-Length", String(total));
+        res.status(200).send(audioBuffer);
+    } catch (error) {
+        console.error("Failed streaming recording audio:", error);
+        res.status(500).json({ error: "Unable to stream recording audio." });
     }
 });
 

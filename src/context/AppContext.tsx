@@ -51,8 +51,9 @@ export type OrgSettings = {
     routingStrategy: "round_robin" | "sequential" | "simultaneous";
     ringTimeoutSeconds: number;
     answerMessage: string;
-    fallbackAction: "voicemail" | "forward" | "hangup";
+    fallbackAction: "voicemail" | "member" | "forward" | "hangup";
     fallbackPhone: string;
+    fallbackMemberUid?: string;
     smsAutoReplyEnabled: boolean;
     smsAutoReplyMessage: string;
     timezone: string;
@@ -128,7 +129,7 @@ type AppContextType = {
         initialSettings?: Partial<OrgSettings>,
         initialMembers?: Array<{ email: string; displayName?: string; phoneNumber?: string; role?: TenantRole }>
     ) => Promise<string>;
-    updateOrgSettings: (newSettings: Partial<OrgSettings>) => Promise<void>;
+    updateOrgSettings: (newSettings: Partial<OrgSettings>, newName?: string) => Promise<void>;
     addPhoneNumber: (phone: { number: string; label: string; isPrimary?: boolean }) => Promise<void>;
     removePhoneNumber: (id: string) => Promise<void>;
     setPrimaryPhoneNumber: (id: string) => Promise<void>;
@@ -190,6 +191,7 @@ const DEFAULT_SETTINGS: OrgSettings = {
     answerMessage: "Thank you for calling PartyLine. Connecting your call to our on-duty team member...",
     fallbackAction: "voicemail",
     fallbackPhone: "",
+    fallbackMemberUid: "",
     smsAutoReplyEnabled: true,
     smsAutoReplyMessage:
         "Thank you for reaching out to PartyLine! A host on duty has received your message and will reply shortly.",
@@ -979,28 +981,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         return role;
     };
 
-    // 7. Update organization settings in Firestore
-    const updateOrgSettings = async (newSettings: Partial<OrgSettings>) => {
-        if (!currentTenant?.id) return;
+    // 7. Update organization settings & optional display name via backend API
+    const updateOrgSettings = async (newSettings: Partial<OrgSettings>, newName?: string) => {
+        if (!currentTenant?.id || !user) return;
         requireAdminRole();
 
-        const tenantDocRef = doc(db, "tenants", currentTenant.id);
-        await updateDoc(tenantDocRef, {
-            settings: {
-                ...currentTenant.settings,
-                ...newSettings
+        const normalizedFallbackPhone =
+            newSettings.fallbackPhone !== undefined
+                ? newSettings.fallbackPhone.trim()
+                    ? (normalizePhoneNumber(newSettings.fallbackPhone) ?? newSettings.fallbackPhone.trim())
+                    : ""
+                : undefined;
+
+        const cleanName = typeof newName === "string" && newName.trim() ? newName.trim().slice(0, 100) : undefined;
+        const mergedSettings: OrgSettings = {
+            ...currentTenant.settings,
+            ...newSettings,
+            ...(normalizedFallbackPhone !== undefined ? { fallbackPhone: normalizedFallbackPhone } : {})
+        };
+
+        const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+        const res = await fetch(`${getApiBaseUrl()}/api/tenants/${encodeURIComponent(currentTenant.id)}`, {
+            method: "PATCH",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${idToken}`,
+                "X-Firebase-AppCheck": appCheckToken
             },
-            updatedAt: new Date()
+            body: JSON.stringify({
+                ...(cleanName && cleanName !== currentTenant.name ? { name: cleanName } : {}),
+                settings: mergedSettings
+            })
         });
-        void logClientAuditEvent(user, {
-            category: "organization",
-            action: "org.settings_updated",
-            summary: `Updated settings for "${currentTenant.name}" (${Object.keys(newSettings).join(", ")})`,
-            tenantId: currentTenant.id,
-            tenantName: currentTenant.name,
-            targetId: currentTenant.id,
-            metadata: { changedKeys: Object.keys(newSettings) }
-        });
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+            throw new Error(body.error || "Unable to update organization settings.");
+        }
     };
 
     // 8. Add phone number in Firestore
@@ -1008,9 +1024,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!currentTenant?.id) return;
         requireAdminRole();
 
+        const normalized = normalizePhoneNumber(phone.number);
+        if (!normalized) {
+            throw new Error("Please enter a valid E.164 or 10-digit US/Canada phone number.");
+        }
+        if (currentTenant.phoneNumbers.some((p) => phonesMatch(p.number, normalized))) {
+            throw new Error("This phone number is already configured for this organization.");
+        }
+
         const newItem: PhoneNumberItem = {
             id: `pn-${Date.now()}`,
-            number: phone.number.trim(),
+            number: normalized,
             label: phone.label.trim() || "Main Line",
             isPrimary: phone.isPrimary || currentTenant.phoneNumbers.length === 0
         };

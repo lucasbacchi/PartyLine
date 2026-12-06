@@ -11,10 +11,13 @@ export type TwilioCallHistoryItem = {
     duration: number | null;
     createdAt: string | null;
     startedAt: string | null;
+    recordingSid?: string | null;
     recordingUrl?: string | null;
     recordingDuration?: number | null;
     transcriptionText?: string | null;
     isVoicemail?: boolean;
+    callerName?: string | null;
+    eventId?: string | null;
 };
 
 export type TwilioTextHistoryItem = {
@@ -134,6 +137,31 @@ export type TwilioVoiceTokenResponse = {
     twimlAppSid: string;
     tenantPhoneNumber: string;
 };
+
+export async function fetchRecordingAudioBlobUrl(
+    user: User,
+    tenantId: string,
+    recordingSid: string,
+    signal?: AbortSignal
+): Promise<string> {
+    const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);
+    const response = await fetch(
+        `${getApiBaseUrl()}/api/tenants/${encodeURIComponent(tenantId)}/recordings/${encodeURIComponent(recordingSid)}/audio`,
+        {
+            headers: {
+                Authorization: `Bearer ${idToken}`,
+                "X-Firebase-AppCheck": appCheckToken
+            },
+            signal
+        }
+    );
+    if (!response.ok) {
+        const errBody = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || "Unable to load voicemail audio.");
+    }
+    const blob = await response.blob();
+    return URL.createObjectURL(blob);
+}
 
 export async function fetchTwilioVoiceToken(user: User, tenantId: string): Promise<TwilioVoiceTokenResponse> {
     const [appCheckToken, idToken] = await Promise.all([getFirebaseAppCheckToken(), user.getIdToken()]);

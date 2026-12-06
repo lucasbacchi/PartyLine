@@ -37,6 +37,7 @@ export async function checkFirebaseServices(): Promise<Record<string, "ok" | "er
 export interface ArchivedRecordingResult {
     url: string;
     storedInFirebase: boolean;
+    storagePath?: string;
 }
 
 /**
@@ -47,18 +48,27 @@ export async function archiveRecordingToFirebaseStorage(
     tenantId: string,
     recordingSid: string,
     mp3Url: string,
-    authHeader?: string
+    authHeader?: string | string[]
 ): Promise<ArchivedRecordingResult> {
     try {
-        const fetchOptions: RequestInit = {
-            signal: AbortSignal.timeout(10_000)
-        };
-        if (authHeader) {
-            fetchOptions.headers = { Authorization: authHeader };
+        const authCandidates = (Array.isArray(authHeader) ? authHeader : [authHeader]).filter(
+            (v): v is string => typeof v === "string" && v.length > 0
+        );
+        let res: globalThis.Response | null = null;
+        if (authCandidates.length === 0) {
+            res = await fetch(mp3Url, { signal: AbortSignal.timeout(10_000) });
+        } else {
+            for (const header of authCandidates) {
+                const candidate = await fetch(mp3Url, {
+                    signal: AbortSignal.timeout(10_000),
+                    headers: { Authorization: header }
+                });
+                res = candidate;
+                if (candidate.ok) break;
+            }
         }
-        const res = await fetch(mp3Url, fetchOptions);
-        if (!res.ok) {
-            console.warn(`Could not fetch audio from ${mp3Url}: ${res.statusText}`);
+        if (!res || !res.ok) {
+            console.warn(`Could not fetch audio from ${mp3Url}: ${res?.status} ${res?.statusText ?? "unknown"}`);
             return { url: mp3Url, storedInFirebase: false };
         }
 
@@ -77,19 +87,24 @@ export async function archiveRecordingToFirebaseStorage(
             }
         });
 
-        let url: string;
+        let url = "";
         try {
             await file.makePublic();
             url = `https://storage.googleapis.com/${bucket.name}/${destination}`;
         } catch {
-            const [signedUrl] = await file.getSignedUrl({
-                action: "read",
-                expires: Date.now() + 1000 * 60 * 60 * 24 * 365
-            });
-            url = signedUrl;
+            try {
+                const [signedUrl] = await file.getSignedUrl({
+                    action: "read",
+                    expires: Date.now() + 1000 * 60 * 60 * 24 * 365
+                });
+                url = signedUrl;
+            } catch {
+                // Uniform bucket-level access or missing signBlob IAM is OK; authenticated backend proxy serves storagePath
+                url = "";
+            }
         }
 
-        return { url, storedInFirebase: true };
+        return { url, storedInFirebase: true, storagePath: destination };
     } catch (err) {
         console.warn("Firebase Storage recording upload notice:", err);
         return { url: mp3Url, storedInFirebase: false };

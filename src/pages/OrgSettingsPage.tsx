@@ -1,6 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Link, useNavigate } from "react-router";
-import { useApp, type OrgSettings } from "../context/AppContext";
+import { useApp, ROLE_RANK, type OrgSettings } from "../context/AppContext";
+import { formatPhoneDisplay, formatPhoneLocalDisplay, normalizePhoneNumber } from "../utils/phone";
 import {
     IconBuilding,
     IconCheckCircle,
@@ -30,6 +31,7 @@ export default function OrgSettingsPage() {
     const navigate = useNavigate();
     const {
         currentTenant,
+        members,
         updateOrgSettings,
         addPhoneNumber,
         removePhoneNumber,
@@ -53,6 +55,7 @@ export default function OrgSettingsPage() {
                 answerMessage: "Thank you for calling PartyLine. Connecting your call to our on-duty team member...",
                 fallbackAction: "voicemail",
                 fallbackPhone: "",
+                fallbackMemberUid: "",
                 smsAutoReplyEnabled: true,
                 smsAutoReplyMessage:
                     "Thank you for reaching out to PartyLine! A host on duty has received your message and will reply shortly.",
@@ -77,6 +80,21 @@ export default function OrgSettingsPage() {
     const [newNumberLabel, setNewNumberLabel] = useState("");
     const [newNumberPrimary, setNewNumberPrimary] = useState(false);
     const [phoneError, setPhoneError] = useState("");
+
+    const [settingsError, setSettingsError] = useState<string | null>(null);
+
+    const sortedFallbackCandidates = useMemo(() => {
+        return [...members].sort((a, b) => {
+            const roleDiff = ROLE_RANK[b.role] - ROLE_RANK[a.role];
+            if (roleDiff !== 0) return roleDiff;
+            return a.displayName.localeCompare(b.displayName);
+        });
+    }, [members]);
+
+    const selectedFallbackMember = useMemo(
+        () => members.find((m) => m.uid === settings.fallbackMemberUid) ?? null,
+        [members, settings.fallbackMemberUid]
+    );
 
     const showToast = (msg: string) => {
         setToastMessage(msg);
@@ -106,12 +124,28 @@ export default function OrgSettingsPage() {
 
     const handleSaveGlobalSettings = async (e: React.SubmitEvent<HTMLFormElement>) => {
         e.preventDefault();
+        setSettingsError(null);
+
+        if (settings.fallbackAction === "member" && !settings.fallbackMemberUid) {
+            setSettingsError("Please select a team member to receive fallback calls.");
+            return;
+        }
+        if (settings.fallbackAction === "forward") {
+            const normalizedFallback = normalizePhoneNumber(settings.fallbackPhone);
+            if (!normalizedFallback) {
+                setSettingsError("Please enter a valid 10-digit or E.164 forwarding phone number.");
+                return;
+            }
+        }
+
         setIsSaving(true);
         try {
-            await updateOrgSettings(settings);
+            await updateOrgSettings(settings, orgName);
             showToast("Organization settings saved successfully!");
-        } catch {
-            showToast("Failed to save organization settings.");
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "Failed to save organization settings.";
+            setSettingsError(msg);
+            showToast(msg);
         } finally {
             setIsSaving(false);
         }
@@ -136,8 +170,8 @@ export default function OrgSettingsPage() {
             setNewNumberLabel("");
             setNewNumberPrimary(false);
             showToast("Phone number added successfully!");
-        } catch {
-            setPhoneError("Failed to add phone number.");
+        } catch (err) {
+            setPhoneError(err instanceof Error ? err.message : "Failed to add phone number.");
         }
     };
 
@@ -270,9 +304,9 @@ export default function OrgSettingsPage() {
                                                             <IconPhone className="h-5 w-5" />
                                                         </div>
                                                         <div>
-                                                            <div className="flex items-center gap-2">
-                                                                <span className="font-mono text-sm font-bold text-white">
-                                                                    {pn.number}
+                                                            <div className="flex flex-wrap items-center gap-2">
+                                                                <span className="font-mono text-sm font-bold tracking-wide text-white">
+                                                                    {formatPhoneDisplay(pn.number)}
                                                                 </span>
                                                                 {pn.isPrimary && (
                                                                     <span className="rounded bg-blue-500/20 border border-blue-500/30 px-2 py-0.5 text-[10px] font-bold uppercase text-blue-300">
@@ -426,7 +460,7 @@ export default function OrgSettingsPage() {
                                         </div>
                                     </div>
 
-                                    {/* Ring Timeout */}
+                                    {/* Ring Timeout & Fallback */}
                                     <div className="grid gap-6 sm:grid-cols-2 pt-2">
                                         <div>
                                             <div className="flex items-center justify-between">
@@ -437,24 +471,59 @@ export default function OrgSettingsPage() {
                                                     {settings.ringTimeoutSeconds} seconds
                                                 </span>
                                             </div>
-                                            <input
-                                                type="range"
-                                                min={10}
-                                                max={60}
-                                                step={5}
-                                                value={settings.ringTimeoutSeconds}
-                                                onChange={(e) =>
-                                                    setSettings({
-                                                        ...settings,
-                                                        ringTimeoutSeconds: Number(e.target.value)
-                                                    })
-                                                }
-                                                className="mt-2 w-full accent-blue-500 cursor-pointer"
-                                            />
-                                            <div className="flex justify-between text-[10px] text-slate-500 mt-1">
-                                                <span>10s (Fast)</span>
-                                                <span>20s (Default)</span>
-                                                <span>60s (Long)</span>
+                                            <div className="mt-2.5">
+                                                <input
+                                                    type="range"
+                                                    min={10}
+                                                    max={60}
+                                                    step={5}
+                                                    value={settings.ringTimeoutSeconds}
+                                                    onChange={(e) =>
+                                                        setSettings({
+                                                            ...settings,
+                                                            ringTimeoutSeconds: Number(e.target.value)
+                                                        })
+                                                    }
+                                                    className="block w-full accent-blue-500 cursor-pointer"
+                                                />
+                                                <div className="relative mt-2 h-5 text-[10px] text-slate-500 select-none">
+                                                    {[10, 20, 30, 40, 50, 60].map((sec) => (
+                                                        <span
+                                                            key={sec}
+                                                            style={{ left: `${((sec - 10) / 50) * 100}%` }}
+                                                            className="absolute top-0 -translate-x-1/2 flex flex-col items-center"
+                                                        >
+                                                            <span
+                                                                className={`h-1 w-px mb-0.5 ${
+                                                                    settings.ringTimeoutSeconds === sec
+                                                                        ? "bg-blue-400"
+                                                                        : "bg-slate-700"
+                                                                }`}
+                                                            />
+                                                            <span
+                                                                className={`whitespace-nowrap ${
+                                                                    sec === 10
+                                                                        ? "translate-x-3"
+                                                                        : sec === 60
+                                                                          ? "-translate-x-3"
+                                                                          : ""
+                                                                } ${
+                                                                    settings.ringTimeoutSeconds === sec
+                                                                        ? "font-semibold text-blue-300"
+                                                                        : ""
+                                                                }`}
+                                                            >
+                                                                {sec === 10
+                                                                    ? "10s Fast"
+                                                                    : sec === 20
+                                                                      ? "20s Default"
+                                                                      : sec === 60
+                                                                        ? "60s Long"
+                                                                        : `${sec}s`}
+                                                            </span>
+                                                        </span>
+                                                    ))}
+                                                </div>
                                             </div>
                                         </div>
 
@@ -465,29 +534,88 @@ export default function OrgSettingsPage() {
                                             </label>
                                             <select
                                                 value={settings.fallbackAction}
-                                                onChange={(e) =>
+                                                onChange={(e) => {
+                                                    const nextAction = e.target.value as OrgSettings["fallbackAction"];
                                                     setSettings({
                                                         ...settings,
-                                                        fallbackAction: e.target.value as OrgSettings["fallbackAction"]
-                                                    })
-                                                }
-                                                className="mt-1 block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-blue-500 focus:outline-none"
+                                                        fallbackAction: nextAction,
+                                                        ...(nextAction === "member" &&
+                                                        !settings.fallbackMemberUid &&
+                                                        sortedFallbackCandidates.length > 0
+                                                            ? { fallbackMemberUid: sortedFallbackCandidates[0].uid }
+                                                            : {})
+                                                    });
+                                                }}
+                                                className="mt-1.5 block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-blue-500 focus:outline-none"
                                             >
                                                 <option value="voicemail" className="bg-slate-900 text-white">
-                                                    Take Voicemail & Notify Host
+                                                    Take Voicemail & Notify Team
+                                                </option>
+                                                <option value="member" className="bg-slate-900 text-white">
+                                                    Forward to Team Member (then Voicemail & Notify)
                                                 </option>
                                                 <option value="forward" className="bg-slate-900 text-white">
-                                                    Forward to External Backup Number
+                                                    Forward to External Number (then Voicemail & Notify)
                                                 </option>
                                                 <option value="hangup" className="bg-slate-900 text-white">
-                                                    Play Busy Greeting and End Call
+                                                    Play Unavailable Greeting and End Call
                                                 </option>
                                             </select>
                                         </div>
                                     </div>
 
+                                    {settings.fallbackAction === "member" && (
+                                        <div className="rounded-xl border border-blue-500/30 bg-blue-500/5 p-4 space-y-2.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <label className="block text-xs font-medium text-blue-300">
+                                                    Fallback Team Member (e.g. Owner or Admin)
+                                                </label>
+                                                {selectedFallbackMember && (
+                                                    <span className="rounded bg-slate-800 border border-slate-700 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-300">
+                                                        {selectedFallbackMember.role}
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <select
+                                                value={settings.fallbackMemberUid || ""}
+                                                onChange={(e) =>
+                                                    setSettings({ ...settings, fallbackMemberUid: e.target.value })
+                                                }
+                                                className="block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-blue-500 focus:outline-none"
+                                            >
+                                                <option value="" className="bg-slate-900 text-slate-400">
+                                                    Select a team member...
+                                                </option>
+                                                {sortedFallbackCandidates.map((m) => (
+                                                    <option
+                                                        key={m.uid}
+                                                        value={m.uid}
+                                                        className="bg-slate-900 text-white"
+                                                    >
+                                                        {m.displayName} ({m.role.toUpperCase()})
+                                                        {m.phoneNumber
+                                                            ? ` · ${formatPhoneLocalDisplay(m.phoneNumber)}`
+                                                            : " · No phone saved"}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            {selectedFallbackMember && !selectedFallbackMember.phoneNumber && (
+                                                <p className="text-[11px] text-amber-300">
+                                                    Note: {selectedFallbackMember.displayName} does not have a phone
+                                                    number saved yet—only web browser calling will ring unless a phone
+                                                    is added.
+                                                </p>
+                                            )}
+                                            <p className="text-[11px] text-slate-400 leading-relaxed">
+                                                Rings this team member if all assigned hosts fail to answer (or when no
+                                                event is active). If they also do not answer within the ring timeout,
+                                                PartyLine automatically takes a voicemail and notifies your team.
+                                            </p>
+                                        </div>
+                                    )}
+
                                     {settings.fallbackAction === "forward" && (
-                                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+                                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-1.5">
                                             <label className="block text-xs font-medium text-amber-300">
                                                 External Backup Forwarding Number
                                             </label>
@@ -497,9 +625,40 @@ export default function OrgSettingsPage() {
                                                 onChange={(e) =>
                                                     setSettings({ ...settings, fallbackPhone: e.target.value })
                                                 }
-                                                placeholder="+15085550199"
-                                                className="mt-1 block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                                                placeholder="(508) 555-0199 or +15085550199"
+                                                className="mt-1 block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
                                             />
+                                            {settings.fallbackPhone.trim() && (
+                                                <p className="text-[11px] text-slate-400">
+                                                    {normalizePhoneNumber(settings.fallbackPhone) ? (
+                                                        <>
+                                                            Will dial{" "}
+                                                            <span className="font-mono text-slate-200">
+                                                                {formatPhoneDisplay(
+                                                                    normalizePhoneNumber(settings.fallbackPhone)!
+                                                                )}
+                                                            </span>
+                                                            , then roll over to Voicemail & notify if unanswered.
+                                                        </>
+                                                    ) : (
+                                                        <span className="text-amber-300">
+                                                            Enter a valid 10-digit US/Canada or +country code number.
+                                                        </span>
+                                                    )}
+                                                </p>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {settings.fallbackAction === "voicemail" && (
+                                        <div className="rounded-xl border border-purple-500/20 bg-purple-500/5 p-3.5 text-xs text-slate-300">
+                                            Unanswered callers hear a voicemail prompt with automatic transcription.
+                                            Assigned hosts (or organization admins when off-schedule) receive an SMS
+                                            alert, and recordings appear in{" "}
+                                            <Link to="/calls" className="font-semibold text-purple-300 underline">
+                                                Call Inbox
+                                            </Link>
+                                            .
                                         </div>
                                     )}
 
@@ -619,6 +778,12 @@ export default function OrgSettingsPage() {
                                     </div>
                                 )}
 
+                                {settingsError && (
+                                    <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
+                                        {settingsError}
+                                    </div>
+                                )}
+
                                 {/* Save Action Bar */}
                                 {canEditSettings && (
                                     <div className="sticky bottom-4 z-20 flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-900/95 p-4 shadow-2xl backdrop-blur-md">
@@ -666,17 +831,31 @@ export default function OrgSettingsPage() {
                         )}
 
                         <div>
-                            <label className="block text-xs font-medium text-slate-300">
-                                Phone Number (E.164 format)
-                            </label>
+                            <label className="block text-xs font-medium text-slate-300">Phone Number</label>
                             <input
                                 type="tel"
                                 required
                                 value={newNumber}
                                 onChange={(e) => setNewNumber(e.target.value)}
-                                placeholder="+19789972789"
-                                className="mt-1 block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                                placeholder="(978) 997-2789 or +19789972789"
+                                className="mt-1 block w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
                             />
+                            {newNumber.trim() && (
+                                <p className="mt-1 text-[11px] text-slate-400">
+                                    {normalizePhoneNumber(newNumber) ? (
+                                        <>
+                                            Formatted:{" "}
+                                            <span className="font-mono text-slate-200">
+                                                {formatPhoneDisplay(normalizePhoneNumber(newNumber)!)}
+                                            </span>
+                                        </>
+                                    ) : (
+                                        <span className="text-amber-300">
+                                            Enter a 10-digit US/Canada number or E.164 format (+1...).
+                                        </span>
+                                    )}
+                                </p>
+                            )}
                         </div>
 
                         <div>
