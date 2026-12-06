@@ -72,12 +72,6 @@
             "sourceType": "github",
             "skillPath": "skills/firestore-rules-creation/SKILL.md",
             "computedHash": "94d140568445427bb4d15c9a7313cecb10dd132791ffe48bd64d263318bcd617"
-        },
-        "xcode-project-setup": {
-            "source": "firebase/agent-skills",
-            "sourceType": "github",
-            "skillPath": "skills/xcode-project-setup/SKILL.md",
-            "computedHash": "954176d9418293d02df8e1a3a31bdfd1cb0624968b2bad5a5dc7afbd6a35199e"
         }
     }
 }
