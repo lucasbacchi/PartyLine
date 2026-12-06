@@ -37,10 +37,6 @@ export default function ContactPage() {
             <div className="mx-auto max-w-4xl">
                 {/* Header */}
                 <div className="text-center sm:text-left border-b border-slate-800 pb-8">
-                    <div className="inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-400 mb-4">
-                        <IconMail className="h-3.5 w-3.5" />
-                        <span>Wentworth Senior Project Team Support</span>
-                    </div>
                     <h1 className="text-3xl font-extrabold tracking-tight sm:text-4xl text-white">Contact & Support</h1>
                     <p className="mt-2 text-sm sm:text-base text-slate-400 max-w-2xl">
                         Have questions about our rental SMS proxy, shift scheduling, or managing your phone number

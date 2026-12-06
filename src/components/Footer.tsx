@@ -18,8 +18,7 @@ export default function Footer() {
                             <span className="text-sm font-bold text-white tracking-tight">PartyLine</span>
                         </Link>
                         <p className="text-slate-400 text-xs leading-relaxed max-w-xs">
-                            A shared phone and SMS proxy system for space rentals, student clubs, and duty teams.
-                            Wentworth Institute of Technology Senior Project.
+                            A shared phone and SMS proxy system for space rentals, student clubs, and volunteer teams.
                         </p>
                         <div className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900/60 px-2 py-1 text-[11px] text-slate-400">
                             <IconShield className="h-3 w-3 text-emerald-400 shrink-0" />
@@ -38,7 +37,7 @@ export default function Footer() {
                             </li>
                             <li>
                                 <Link to="/events" className="hover:text-slate-200 transition">
-                                    Events & Duty Shifts
+                                    Events & Shifts
                                 </Link>
                             </li>
                             <li>
@@ -59,18 +58,12 @@ export default function Footer() {
                         <p className="text-xs font-semibold uppercase tracking-wider text-slate-300">Legal & Policy</p>
                         <ul className="space-y-1.5 text-slate-400 text-xs">
                             <li>
-                                <Link
-                                    to="/privacy"
-                                    className="hover:text-slate-200 transition text-slate-300 font-medium"
-                                >
+                                <Link to="/privacy" className="hover:text-slate-200 transition font-medium">
                                     Privacy Policy
                                 </Link>
                             </li>
                             <li>
-                                <Link
-                                    to="/terms"
-                                    className="hover:text-slate-200 transition text-slate-300 font-medium"
-                                >
+                                <Link to="/terms" className="hover:text-slate-200 transition font-medium">
                                     Terms of Service
                                 </Link>
                             </li>
@@ -99,7 +92,7 @@ export default function Footer() {
                             <li>
                                 <a
                                     href="mailto:support@partyline.lucasbacchi.com"
-                                    className="hover:text-slate-200 transition text-slate-300"
+                                    className="hover:text-slate-200 transition"
                                 >
                                     support@partyline.lucasbacchi.com
                                 </a>
@@ -117,9 +110,7 @@ export default function Footer() {
             {/* Bottom Bar */}
             <div className="border-t border-slate-900 bg-slate-950/80 py-4">
                 <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2 px-4 text-center sm:flex-row sm:text-left sm:px-6 lg:px-8">
-                    <p className="text-[11px] text-slate-500">
-                        © {new Date().getFullYear()} PartyLine · Wentworth Institute of Technology Senior Project
-                    </p>
+                    <p className="text-[11px] text-slate-500">© {new Date().getFullYear()} PartyLine</p>
                     <p className="text-[11px] text-slate-500">
                         Text messaging opt-in consent and mobile numbers are never sold or shared for marketing.
                     </p>

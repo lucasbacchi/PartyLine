@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { useUser } from "../context/UserContext";
-import { IconShield, IconLock, IconPhone, IconCheckCircle } from "../components/Icons";
+import { IconLock, IconPhone, IconCheckCircle } from "../components/Icons";
 
 export function meta() {
     return [
@@ -92,7 +92,7 @@ export default function HomePage() {
                         <div className="absolute -inset-4 -z-10 rounded-3xl bg-blue-600/10 blur-2xl" />
                         <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 shadow-2xl backdrop-blur-xl">
                             <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-400">
-                                Live Call Routing Demo
+                                Call Routing Demo
                             </p>
                             <p className="mt-1 text-xs text-slate-400">Saturday, 6:00 PM</p>
                             <p className="mt-0.5 text-base font-bold text-white">Soccer game reservation</p>
@@ -158,11 +158,7 @@ export default function HomePage() {
                 <section className="mx-auto max-w-7xl px-4 pb-24 sm:px-6">
                     <div className="rounded-3xl border border-slate-800 bg-linear-to-b from-slate-900/80 to-slate-950 p-8 sm:p-12">
                         <div className="max-w-2xl">
-                            <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-500/30 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-400">
-                                <IconShield className="h-3.5 w-3.5" />
-                                <span>Wentworth Senior Capstone Project</span>
-                            </span>
-                            <h2 className="mt-4 text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
                                 Built for facility rentals, shared duty shifts, and two-way SMS proxying.
                             </h2>
                             <p className="mt-3 text-sm sm:text-base text-slate-400 leading-relaxed">

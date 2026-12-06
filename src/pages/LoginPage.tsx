@@ -48,6 +48,18 @@ type LinkModalState = {
     allowPhoneVerification: boolean;
 };
 
+function resolveSafeRedirect(rawRedirect: string | null): string {
+    if (!rawRedirect) return "/account";
+    const trimmed = rawRedirect.trim();
+    if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+        return "/account";
+    }
+    if (trimmed.startsWith("/login") || trimmed.startsWith("/signup")) {
+        return "/account";
+    }
+    return trimmed;
+}
+
 export default function LoginPage() {
     const { user, isAuthLoading, createOrganization, joinOrganizationByCode, refreshAuthUser, setAuthFlowActive } =
         useApp();
@@ -55,6 +67,7 @@ export default function LoginPage() {
     const navigate = useNavigate();
     const location = useLocation();
     const [searchParams] = useSearchParams();
+    const postAuthRedirect = resolveSafeRedirect(searchParams.get("redirect"));
 
     const isSignupPath = location.pathname.startsWith("/signup");
     const modeParam = searchParams.get("mode");
@@ -123,7 +136,7 @@ export default function LoginPage() {
             !isLoading &&
             !successMessage
         ) {
-            navigate("/account", { replace: true });
+            navigate(postAuthRedirect, { replace: true });
         }
     }, [
         user,
@@ -133,6 +146,7 @@ export default function LoginPage() {
         linkModalState,
         isLoading,
         successMessage,
+        postAuthRedirect,
         navigate
     ]);
 
@@ -210,7 +224,7 @@ export default function LoginPage() {
             }
 
             setSuccessMessage("Signed in successfully! Redirecting...");
-            setTimeout(() => navigate("/account"), 600);
+            setTimeout(() => navigate(postAuthRedirect, { replace: true }), 600);
         } catch (error) {
             setErrorMessage(formatFirebaseAuthError(error, "Unable to authenticate with Google."));
         } finally {
@@ -323,7 +337,7 @@ export default function LoginPage() {
             }
 
             setSuccessMessage("Phone verification confirmed! Redirecting...");
-            setTimeout(() => navigate("/account"), 600);
+            setTimeout(() => navigate(postAuthRedirect, { replace: true }), 600);
         } catch (error) {
             setErrorMessage(formatFirebaseAuthError(error, "Invalid code. Please try again."));
         } finally {
@@ -390,7 +404,7 @@ export default function LoginPage() {
             await refreshAuthUser();
             setPendingUnregisteredPhone(null);
             setSuccessMessage("Account created! Redirecting...");
-            setTimeout(() => navigate("/account"), 600);
+            setTimeout(() => navigate(postAuthRedirect, { replace: true }), 600);
         } catch (error) {
             setErrorMessage(formatFirebaseAuthError(error, "Unable to complete registration."));
         } finally {
@@ -453,12 +467,12 @@ export default function LoginPage() {
 
                 await completeSignupOrgAction();
                 setSuccessMessage("Account created! A verification email has been sent. Redirecting...");
-                setTimeout(() => navigate("/account"), 800);
+                setTimeout(() => navigate(postAuthRedirect, { replace: true }), 800);
             } else {
                 const credential = await signInWithEmailAndPassword(auth, cleanEmail, password);
                 await reconcileAuthSession(credential.user, { mode: "signin" });
                 setSuccessMessage("Signed in successfully! Redirecting...");
-                setTimeout(() => navigate("/account"), 600);
+                setTimeout(() => navigate(postAuthRedirect, { replace: true }), 600);
             }
         } catch (error) {
             setErrorMessage(formatFirebaseAuthError(error, "Authentication failed."));
@@ -505,7 +519,7 @@ export default function LoginPage() {
         !isLoading &&
         !successMessage
     ) {
-        return <Navigate to="/account" replace />;
+        return <Navigate to={postAuthRedirect} replace />;
     }
 
     const normalizedPreview = phoneNumber.trim() ? normalizePhoneNumber(phoneNumber) : null;
@@ -1122,7 +1136,7 @@ export default function LoginPage() {
                         setPendingUnregisteredPhone(null);
                         await refreshAuthUser();
                         setSuccessMessage("Accounts verified and linked! Redirecting...");
-                        setTimeout(() => navigate("/account"), 600);
+                        setTimeout(() => navigate(postAuthRedirect, { replace: true }), 600);
                     }}
                     onCancel={async () => {
                         const tempUser = linkModalState.currentUser;

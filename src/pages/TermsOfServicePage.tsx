@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { IconFileText, IconPhone, IconShield } from "../components/Icons";
+import { IconPhone, IconShield } from "../components/Icons";
 
 export function meta() {
     return [
@@ -20,10 +20,6 @@ export default function TermsOfServicePage() {
             <div className="mx-auto max-w-3xl">
                 {/* Header */}
                 <div className="border-b border-slate-800 pb-6">
-                    <div className="inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-400 mb-3">
-                        <IconFileText className="h-3.5 w-3.5" />
-                        <span>Wentworth Senior Design Project</span>
-                    </div>
                     <h1 className="text-3xl font-extrabold tracking-tight text-white">Terms of Service</h1>
                     <p className="mt-2 text-sm text-slate-400">
                         Last Updated: <span className="text-slate-200 font-medium">{lastUpdated}</span>

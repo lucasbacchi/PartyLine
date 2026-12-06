@@ -337,7 +337,15 @@ export default function OrgOnboardingPage() {
         setJoinError(null);
     }
 
-    if (!isAuthLoading && !user) {
+    if (isAuthLoading) {
+        return (
+            <main className="flex flex-1 items-center justify-center">
+                <div className="h-8 w-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
+            </main>
+        );
+    }
+
+    if (!user) {
         return (
             <main className="mx-auto max-w-md p-8 flex-1 flex flex-col items-center justify-center text-center">
                 <div className="grid h-14 w-14 place-items-center rounded-2xl bg-blue-600/10 border border-blue-500/20 text-blue-400 mb-4 shadow-lg shadow-blue-500/10">

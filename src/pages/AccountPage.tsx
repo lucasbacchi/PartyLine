@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Link, Navigate } from "react-router";
+import { Link, Navigate, useLocation } from "react-router";
 import { verifyBeforeUpdateEmail } from "firebase/auth";
 import LinkedAuthMethodsCard from "../components/LinkedAuthMethodsCard";
 import AccountLinkModal from "../components/AccountLinkModal";
@@ -37,6 +37,7 @@ const ROLE_BADGE_STYLE: Record<TenantRole, string> = {
 };
 
 export default function AccountPage() {
+    const location = useLocation();
     const {
         user,
         userProfile,
@@ -306,7 +307,8 @@ export default function AccountPage() {
     }
 
     if (!user) {
-        return <Navigate to="/login" replace />;
+        const redirectTarget = `${location.pathname}${location.search}${location.hash}`;
+        return <Navigate to={`/login?redirect=${encodeURIComponent(redirectTarget)}`} replace />;
     }
 
     const initials = (name || "User")

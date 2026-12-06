@@ -16,9 +16,6 @@ export default function SmsTermsPage() {
             <div className="mx-auto max-w-2xl space-y-8">
                 {/* Header */}
                 <div>
-                    <p className="text-xs uppercase tracking-wide text-slate-400">
-                        Wentworth Senior Capstone Project · 10DLC Compliance
-                    </p>
                     <h1 className="mt-1 text-2xl sm:text-3xl font-bold text-white">
                         SMS Messaging Policy & Opt-In Proof
                     </h1>

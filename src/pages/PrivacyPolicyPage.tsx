@@ -1,5 +1,5 @@
 import { Link } from "react-router";
-import { IconShield, IconLock, IconCheck, IconMail } from "../components/Icons";
+import { IconLock, IconCheck, IconMail } from "../components/Icons";
 
 export function meta() {
     return [
@@ -20,10 +20,6 @@ export default function PrivacyPolicyPage() {
             <div className="mx-auto max-w-3xl">
                 {/* Header */}
                 <div className="border-b border-slate-800 pb-6">
-                    <div className="inline-flex items-center gap-2 rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-400 mb-3">
-                        <IconShield className="h-3.5 w-3.5" />
-                        <span>Wentworth Senior Design Project</span>
-                    </div>
                     <h1 className="text-3xl font-extrabold tracking-tight text-white">Privacy Policy</h1>
                     <p className="mt-2 text-sm text-slate-400">
                         Last Updated: <span className="text-slate-200 font-medium">{lastUpdated}</span>
@@ -205,7 +201,7 @@ export default function PrivacyPolicyPage() {
                                 <IconMail className="h-4 w-4" />
                             </div>
                             <div>
-                                <p className="text-xs text-slate-400">PartyLine Senior Project Team · Wentworth</p>
+                                <p className="text-xs text-slate-400">PartyLine Senior Project Team</p>
                                 <a
                                     href="mailto:support@partyline.lucasbacchi.com"
                                     className="text-xs sm:text-sm font-semibold text-blue-400 hover:underline"
