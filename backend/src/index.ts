@@ -332,7 +332,7 @@ async function resolveMemberDialTargets(params: {
         memberEnableWebCalls &&
         memberWebStatus === "active" &&
         memberLastActive !== null &&
-        now.getTime() - memberLastActive.getTime() < 120_000;
+        now.getTime() - memberLastActive.getTime() < 150_000;
 
     if (isActiveOnWeb && memberUid) {
         targets.clients.push(`member_${tenantId}_${memberUid}`);
@@ -620,7 +620,7 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
                         mEnableWebCalls &&
                         mWebStatus === "active" &&
                         mLastActive !== null &&
-                        now.getTime() - mLastActive.getTime() < 120_000;
+                        now.getTime() - mLastActive.getTime() < 150_000;
 
                     if (isMemberActiveOnWeb && mData?.doNotDisturb !== true) {
                         resolvedTargets.clients.push(`member_${matchedTenantId}_${mDoc.id}`);

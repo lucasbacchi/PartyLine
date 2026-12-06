@@ -145,7 +145,7 @@ export default function HomePage() {
                                 className="rounded-2xl border border-slate-800 bg-slate-900/60 p-6 backdrop-blur-xs transition hover:border-slate-700 hover:bg-slate-900/80"
                             >
                                 <span className="inline-flex items-center justify-center rounded-lg bg-blue-600/15 border border-blue-500/20 px-2.5 py-1 text-xs font-bold text-blue-400">
-                                    Step 0{i + 1}
+                                    Step {i + 1}
                                 </span>
                                 <h3 className="mt-4 text-base font-semibold text-slate-100">{step.title}</h3>
                                 <p className="mt-2 text-sm text-slate-400 leading-relaxed">{step.text}</p>

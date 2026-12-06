@@ -1,7 +1,15 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
 import type { Device, Call, TwilioError } from "@twilio/voice-sdk";
 import { useUser } from "./UserContext";
 import { useApp } from "./AppContext";
+import { getContactDisplayName, phonesMatch } from "../utils/contacts";
+import {
+    closeIncomingCallNotification,
+    isDocumentPipSupported,
+    registerCallServiceWorker,
+    showIncomingCallNotification
+} from "../utils/webCallPermissions";
 import {
     fetchTwilioVoiceToken,
     initiateTwilioCall,
@@ -17,7 +25,8 @@ import {
     IconKeypad,
     IconMinimize,
     IconMaximize,
-    IconClock
+    IconClock,
+    IconPictureInPicture
 } from "../components/Icons";
 
 export type CallStatus =
@@ -46,6 +55,8 @@ interface WebRTCCallContextType {
     isRecordingLoading: boolean;
     isCallModalOpen: boolean;
     isKeypadOpen: boolean;
+    isPipSupported: boolean;
+    isPipOpen: boolean;
     errorMessage: string | null;
     startCall: (targetNumber: string, contactName?: string, eventContext?: string) => Promise<void>;
     acceptIncomingCall: () => Promise<void>;
@@ -57,13 +68,16 @@ interface WebRTCCallContextType {
     setIsKeypadOpen: React.Dispatch<React.SetStateAction<boolean>>;
     triggerPhoneBridge: () => Promise<void>;
     closeCallModal: () => void;
+    openCallPip: () => Promise<boolean>;
+    closeCallPip: () => void;
+    toggleCallPip: () => Promise<void>;
 }
 
 const WebRTCCallContext = createContext<WebRTCCallContextType | undefined>(undefined);
 
 export function WebRTCCallProvider({ children }: { children: React.ReactNode }) {
-    const { user } = useUser();
-    const { currentTenant, userProfile, members } = useApp();
+    const { user, presenceMode } = useUser();
+    const { currentTenant, userProfile, members, contacts } = useApp();
 
     const [isCallModalOpen, setIsCallModalOpen] = useState<boolean>(false);
     const [callStatus, setCallStatus] = useState<CallStatus>("idle");
@@ -81,7 +95,7 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
     const [isRecording, setIsRecording] = useState<boolean>(false);
     const [isRecordingLoading, setIsRecordingLoading] = useState<boolean>(false);
 
-    // References for Twilio Voice objects
+    // References for Twilio Voice objects & background UX
     const deviceRef = useRef<Device | null>(null);
     const callRef = useRef<Call | null>(null);
     const incomingCallRef = useRef<Call | null>(null);
@@ -89,6 +103,43 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
     const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const ringtoneStopRef = useRef<(() => void) | null>(null);
+    const unlockedAudioCtxRef = useRef<AudioContext | null>(null);
+    const pipWindowRef = useRef<Window | null>(null);
+    const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
+    const isPipSupported = isDocumentPipSupported();
+    const isPipOpen = pipContainer !== null;
+
+    const contactsRef = useRef(contacts);
+    contactsRef.current = contacts;
+    const currentTenantRef = useRef(currentTenant);
+    currentTenantRef.current = currentTenant;
+
+    // Pre-unlock Web Audio on first user interaction so background incoming ringtones can play
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const unlockAudio = () => {
+            try {
+                const AudioCtx =
+                    window.AudioContext ||
+                    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+                if (!AudioCtx) return;
+                if (!unlockedAudioCtxRef.current || unlockedAudioCtxRef.current.state === "closed") {
+                    unlockedAudioCtxRef.current = new AudioCtx();
+                }
+                if (unlockedAudioCtxRef.current.state === "suspended") {
+                    void unlockedAudioCtxRef.current.resume().catch(() => {});
+                }
+            } catch {
+                // ignore
+            }
+        };
+        window.addEventListener("pointerdown", unlockAudio, { passive: true });
+        window.addEventListener("keydown", unlockAudio, { passive: true });
+        return () => {
+            window.removeEventListener("pointerdown", unlockAudio);
+            window.removeEventListener("keydown", unlockAudio);
+        };
+    }, []);
 
     // Helper: start Web Audio telephone ringtone
     const startRingtone = useCallback(() => {
@@ -98,7 +149,14 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                 window.AudioContext ||
                 (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
             if (!AudioCtx) return;
-            const ctx = new AudioCtx();
+            const ctx =
+                unlockedAudioCtxRef.current && unlockedAudioCtxRef.current.state !== "closed"
+                    ? unlockedAudioCtxRef.current
+                    : new AudioCtx();
+            unlockedAudioCtxRef.current = ctx;
+            if (ctx.state === "suspended") {
+                void ctx.resume().catch(() => {});
+            }
             let isRunning = true;
 
             const playBurst = () => {
@@ -138,9 +196,6 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
             ringtoneStopRef.current = () => {
                 isRunning = false;
                 clearInterval(interval);
-                try {
-                    ctx.close();
-                } catch {}
                 ringtoneStopRef.current = null;
             };
         } catch {
@@ -274,17 +329,57 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
         }
     }, [callStatus, closeCallModal]);
 
-    // Manage ringtone on inbound call
+    // Manage ringtone, browser tab title flash, and desktop notifications for inbound calls
     useEffect(() => {
         if (callStatus === "ringing_inbound") {
             startRingtone();
+
+            if (typeof document === "undefined") return;
+            const originalTitle = document.title;
+            const callerLabel = contactName || activeNumber || "Incoming Call";
+            let flash = false;
+            document.title = `📞 ${callerLabel} | PartyLine`;
+            const titleInterval = setInterval(() => {
+                flash = !flash;
+                document.title = flash ? `📞 ${callerLabel} | PartyLine` : originalTitle;
+            }, 1000);
+
+            return () => {
+                clearInterval(titleInterval);
+                document.title = originalTitle;
+                stopRingtone();
+            };
         } else {
             stopRingtone();
+            void closeIncomingCallNotification();
         }
         return () => {
             stopRingtone();
         };
-    }, [callStatus, startRingtone, stopRingtone]);
+    }, [callStatus, contactName, activeNumber, startRingtone, stopRingtone]);
+
+    // Keep presence status active while a call is ringing or connected
+    useEffect(() => {
+        if (typeof window === "undefined") return;
+        const isCallOngoing =
+            callStatus === "connected" ||
+            callStatus === "ringing_inbound" ||
+            callStatus === "ringing" ||
+            callStatus === "connecting";
+        if (!isCallOngoing) return;
+
+        window.dispatchEvent(new Event("partyline:user-active"));
+        const ping = setInterval(() => {
+            window.dispatchEvent(new Event("partyline:user-active"));
+        }, 20_000);
+        return () => clearInterval(ping);
+    }, [callStatus]);
+
+    // Register Service Worker for interactive desktop call notifications
+    useEffect(() => {
+        if (!user || userProfile.enableWebCalls === false || typeof window === "undefined") return;
+        void registerCallServiceWorker();
+    }, [user?.uid, userProfile.enableWebCalls]);
 
     // Register Twilio Voice Device in background when signed in to receive incoming calls!
     useEffect(() => {
@@ -329,8 +424,11 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
 
                     const fromNumber = incomingCall.parameters?.From || "Unknown Caller";
                     const toNumber = incomingCall.parameters?.To || tokenData.tenantPhoneNumber;
+                    const matchedContact = contactsRef.current.find((c) => phonesMatch(c.phoneNumber, fromNumber));
+                    const resolvedName = matchedContact ? getContactDisplayName(matchedContact) : null;
 
                     setActiveNumber(fromNumber);
+                    setContactName(resolvedName);
                     setCallerId(toNumber);
                     setCallDirection("inbound");
                     setCallStatus("ringing_inbound");
@@ -338,14 +436,24 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                     setIsMuted(false);
                     setErrorMessage(null);
 
+                    if (document.visibilityState === "hidden" || !document.hasFocus()) {
+                        void showIncomingCallNotification({
+                            callerLabel: resolvedName || fromNumber,
+                            lineLabel: currentTenantRef.current?.name || toNumber || "PartyLine",
+                            callSid: incomingCall.parameters?.CallSid
+                        });
+                    }
+
                     incomingCall.on("accept", () => {
                         stopRingtone();
+                        void closeIncomingCallNotification();
                         setCallStatus("connected");
                         startTimer();
                     });
 
                     incomingCall.on("disconnect", () => {
                         stopRingtone();
+                        void closeIncomingCallNotification();
                         setCallStatus("disconnected");
                         stopTimer();
                         stopLocalAudio();
@@ -355,6 +463,7 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
 
                     incomingCall.on("cancel", () => {
                         stopRingtone();
+                        void closeIncomingCallNotification();
                         setCallStatus("disconnected");
                         stopTimer();
                         stopLocalAudio();
@@ -365,6 +474,7 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                     incomingCall.on("error", (err: TwilioError.TwilioError) => {
                         console.error("Incoming call error:", err);
                         stopRingtone();
+                        void closeIncomingCallNotification();
                         setErrorMessage(err?.message || "Call encountered an error.");
                         setCallStatus("error");
                         stopTimer();
@@ -402,6 +512,7 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
     const acceptIncomingCall = useCallback(async () => {
         if (!incomingCallRef.current) return;
         stopRingtone();
+        void closeIncomingCallNotification();
         try {
             // Request microphone on the accept button gesture
             if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
@@ -426,6 +537,7 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
     // Reject an incoming call
     const rejectIncomingCall = useCallback(() => {
         stopRingtone();
+        void closeIncomingCallNotification();
         if (incomingCallRef.current) {
             try {
                 incomingCallRef.current.reject();
@@ -435,6 +547,102 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
         }
         closeCallModal();
     }, [stopRingtone, closeCallModal]);
+
+    // Handle Accept / Decline action clicks from desktop notifications via Service Worker
+    const acceptIncomingRef = useRef(acceptIncomingCall);
+    acceptIncomingRef.current = acceptIncomingCall;
+    const rejectIncomingRef = useRef(rejectIncomingCall);
+    rejectIncomingRef.current = rejectIncomingCall;
+
+    useEffect(() => {
+        if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+        const handleSwMessage = (event: MessageEvent) => {
+            const payload = event.data as { type?: string; action?: string } | undefined;
+            if (!payload || payload.type !== "PARTYLINE_CALL_NOTIFICATION_ACTION") return;
+            if (payload.action === "accept") {
+                void acceptIncomingRef.current();
+            } else if (payload.action === "decline") {
+                rejectIncomingRef.current();
+            }
+        };
+        navigator.serviceWorker.addEventListener("message", handleSwMessage);
+        return () => navigator.serviceWorker.removeEventListener("message", handleSwMessage);
+    }, []);
+
+    // Always-on-Top Document Picture-in-Picture Floating Call Window
+    const closeCallPip = useCallback(() => {
+        if (pipWindowRef.current) {
+            try {
+                pipWindowRef.current.close();
+            } catch {}
+            pipWindowRef.current = null;
+        }
+        setPipContainer(null);
+    }, []);
+
+    const openCallPip = useCallback(async (): Promise<boolean> => {
+        if (typeof window === "undefined" || !window.documentPictureInPicture?.requestWindow) {
+            return false;
+        }
+        if (pipWindowRef.current && !pipWindowRef.current.closed) {
+            try {
+                pipWindowRef.current.focus();
+            } catch {}
+            return true;
+        }
+        try {
+            const pipWin = await window.documentPictureInPicture.requestWindow({
+                width: 340,
+                height: 230
+            });
+            pipWindowRef.current = pipWin;
+            pipWin.document.title = "PartyLine · Call Monitor";
+
+            // Copy styles so Tailwind utility classes render identically inside PiP
+            Array.from(document.querySelectorAll('style, link[rel="stylesheet"]')).forEach((styleNode) => {
+                try {
+                    pipWin.document.head.appendChild(styleNode.cloneNode(true));
+                } catch {
+                    // ignore cross-origin stylesheet clone issues
+                }
+            });
+
+            pipWin.document.body.className = "bg-slate-950 text-slate-100 antialiased m-0 p-0 overflow-hidden";
+            const rootEl = pipWin.document.createElement("div");
+            rootEl.id = "partyline-pip-root";
+            rootEl.className = "h-screen w-screen";
+            pipWin.document.body.appendChild(rootEl);
+
+            pipWin.addEventListener("pagehide", () => {
+                pipWindowRef.current = null;
+                setPipContainer(null);
+            });
+
+            setPipContainer(rootEl);
+            return true;
+        } catch (err) {
+            console.warn("Unable to open Document Picture-in-Picture window:", err);
+            return false;
+        }
+    }, []);
+
+    const toggleCallPip = useCallback(async () => {
+        if (pipWindowRef.current && !pipWindowRef.current.closed) {
+            closeCallPip();
+        } else {
+            await openCallPip();
+        }
+    }, [openCallPip, closeCallPip]);
+
+    useEffect(() => {
+        return () => {
+            if (pipWindowRef.current && !pipWindowRef.current.closed) {
+                try {
+                    pipWindowRef.current.close();
+                } catch {}
+            }
+        };
+    }, []);
 
     // Toggle mute
     const toggleMute = useCallback(() => {
@@ -621,6 +829,8 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                 isRecordingLoading,
                 isCallModalOpen,
                 isKeypadOpen,
+                isPipSupported,
+                isPipOpen,
                 errorMessage,
                 startCall,
                 acceptIncomingCall,
@@ -631,7 +841,10 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                 sendDigits,
                 setIsKeypadOpen,
                 triggerPhoneBridge,
-                closeCallModal
+                closeCallModal,
+                openCallPip,
+                closeCallPip,
+                toggleCallPip
             }}
         >
             {children}
@@ -650,14 +863,34 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                             <div className="relative w-full max-w-sm rounded-3xl border border-slate-700 bg-linear-to-b from-slate-900 via-slate-900 to-slate-950 p-6 text-white shadow-2xl">
                                 {/* Header */}
                                 <div className="flex items-center justify-between text-slate-400">
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsExpanded(false)}
-                                        className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
-                                        title="Minimize to corner widget"
-                                    >
-                                        <IconMinimize className="h-4 w-4" />
-                                    </button>
+                                    <div className="flex items-center gap-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => setIsExpanded(false)}
+                                            className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition"
+                                            title="Minimize to corner widget"
+                                        >
+                                            <IconMinimize className="h-4 w-4" />
+                                        </button>
+                                        {isPipSupported && (
+                                            <button
+                                                type="button"
+                                                onClick={() => void toggleCallPip()}
+                                                className={`p-1.5 rounded-lg transition ${
+                                                    isPipOpen
+                                                        ? "bg-blue-600/20 text-blue-300"
+                                                        : "hover:bg-slate-800 text-slate-400 hover:text-white"
+                                                }`}
+                                                title={
+                                                    isPipOpen
+                                                        ? "Close floating Picture-in-Picture window"
+                                                        : "Float over other apps (Picture-in-Picture)"
+                                                }
+                                            >
+                                                <IconPictureInPicture className="h-4 w-4" />
+                                            </button>
+                                        )}
+                                    </div>
                                     <span className="text-[11px] font-semibold tracking-wider uppercase text-emerald-400 flex items-center gap-1.5">
                                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping" />
                                         PartyLine Voice
@@ -950,6 +1183,24 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                                 </div>
 
                                 <div className="flex items-center gap-1">
+                                    {isPipSupported && (
+                                        <button
+                                            type="button"
+                                            onClick={() => void toggleCallPip()}
+                                            className={`p-1 rounded-lg transition ${
+                                                isPipOpen
+                                                    ? "bg-blue-600/20 text-blue-300"
+                                                    : "text-slate-400 hover:text-white hover:bg-slate-800"
+                                            }`}
+                                            title={
+                                                isPipOpen
+                                                    ? "Close floating Picture-in-Picture window"
+                                                    : "Float over other apps (Picture-in-Picture)"
+                                            }
+                                        >
+                                            <IconPictureInPicture className="h-3.5 w-3.5" />
+                                        </button>
+                                    )}
                                     <button
                                         type="button"
                                         onClick={() => setIsExpanded(true)}
@@ -1159,6 +1410,164 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                     )}
                 </>
             )}
+
+            {/* Always-on-Top Document Picture-in-Picture Window */}
+            {pipContainer &&
+                createPortal(
+                    <div className="flex h-full w-full flex-col justify-between bg-slate-950 p-3.5 text-slate-100 select-none">
+                        <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                                        callStatus === "ringing_inbound" || callStatus === "connected"
+                                            ? "bg-emerald-400 animate-pulse"
+                                            : callStatus === "error"
+                                              ? "bg-rose-500"
+                                              : userProfile.enableWebCalls === false
+                                                ? "bg-slate-500"
+                                                : userProfile.webStatus === "idle"
+                                                  ? "bg-amber-400"
+                                                  : "bg-emerald-400"
+                                    }`}
+                                />
+                                <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                                    {currentTenant?.name || "PartyLine"}
+                                </span>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    try {
+                                        window.focus();
+                                    } catch {}
+                                }}
+                                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition"
+                            >
+                                Open Tab
+                            </button>
+                        </div>
+
+                        {callStatus === "idle" ? (
+                            <div className="my-auto flex flex-col gap-2 py-2">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-sm font-bold text-white">
+                                        {userProfile.doNotDisturb
+                                            ? "Do Not Disturb"
+                                            : userProfile.enableWebCalls === false
+                                              ? "Calls: Cell Only"
+                                              : userProfile.webStatus === "idle"
+                                                ? "Idle · Cell First"
+                                                : "Ready for Web Calls"}
+                                    </span>
+                                </div>
+                                <p className="text-[11px] text-slate-400 leading-relaxed">
+                                    {presenceMode === "computer_idle_detector"
+                                        ? "Monitoring computer activity. Incoming calls will appear right here over other apps."
+                                        : "Background web calling active. Incoming calls will appear right here over other apps."}
+                                </p>
+                            </div>
+                        ) : (
+                            <div className="my-auto py-1">
+                                <p className="truncate text-sm font-bold text-white">{contactName || activeNumber}</p>
+                                <div className="mt-0.5 flex items-center gap-2 text-[11px]">
+                                    {contactName && (
+                                        <span className="truncate font-mono text-slate-400">{activeNumber}</span>
+                                    )}
+                                    {callStatus === "connected" ? (
+                                        <span className="font-mono font-semibold text-emerald-400">
+                                            {formatDuration(duration)}
+                                        </span>
+                                    ) : callStatus === "ringing_inbound" ? (
+                                        <span className="font-bold text-emerald-400 animate-pulse">
+                                            Incoming Call...
+                                        </span>
+                                    ) : callStatus === "ringing" ? (
+                                        <span className="text-amber-400 animate-pulse">Ringing...</span>
+                                    ) : callStatus === "connecting" ? (
+                                        <span className="text-blue-400 animate-pulse">Connecting...</span>
+                                    ) : callStatus === "disconnected" ? (
+                                        <span className="text-slate-400">Ended ({formatDuration(duration)})</span>
+                                    ) : callStatus === "error" ? (
+                                        <span className="truncate text-rose-400">{errorMessage || "Call Error"}</span>
+                                    ) : (
+                                        <span className="text-slate-400">{callStatus}</span>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        <div className="flex items-center gap-2 border-t border-slate-800 pt-2">
+                            {callStatus === "idle" ? (
+                                <button
+                                    type="button"
+                                    onClick={closeCallPip}
+                                    className="w-full rounded-xl bg-slate-800 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-700 transition"
+                                >
+                                    Close Floating Monitor
+                                </button>
+                            ) : callStatus === "ringing_inbound" ? (
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={acceptIncomingCall}
+                                        className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition"
+                                    >
+                                        <IconPhone className="h-3.5 w-3.5" />
+                                        Accept
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={rejectIncomingCall}
+                                        className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 py-2 text-xs font-bold text-white hover:bg-rose-500 transition"
+                                    >
+                                        <IconPhoneHangup className="h-3.5 w-3.5" />
+                                        Decline
+                                    </button>
+                                </>
+                            ) : (
+                                <>
+                                    {callStatus === "connected" && (
+                                        <button
+                                            type="button"
+                                            onClick={toggleMute}
+                                            className={`flex-1 flex items-center justify-center gap-1 rounded-xl py-1.5 text-xs font-semibold transition ${
+                                                isMuted
+                                                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                                                    : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                                            }`}
+                                        >
+                                            {isMuted ? (
+                                                <IconMicrophoneSlash className="h-3.5 w-3.5" />
+                                            ) : (
+                                                <IconMicrophone className="h-3.5 w-3.5" />
+                                            )}
+                                            {isMuted ? "Muted" : "Mute"}
+                                        </button>
+                                    )}
+                                    {callStatus !== "disconnected" && callStatus !== "error" ? (
+                                        <button
+                                            type="button"
+                                            onClick={hangUp}
+                                            className="flex-1 flex items-center justify-center gap-1 rounded-xl bg-rose-600 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 transition"
+                                        >
+                                            <IconPhoneHangup className="h-3.5 w-3.5" />
+                                            End Call
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={closeCallModal}
+                                            className="w-full rounded-xl bg-slate-800 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-700 transition"
+                                        >
+                                            Dismiss
+                                        </button>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    </div>,
+                    pipContainer
+                )}
         </WebRTCCallContext.Provider>
     );
 }

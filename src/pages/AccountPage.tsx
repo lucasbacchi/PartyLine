@@ -4,12 +4,16 @@ import { verifyBeforeUpdateEmail } from "firebase/auth";
 import LinkedAuthMethodsCard from "../components/LinkedAuthMethodsCard";
 import AccountLinkModal from "../components/AccountLinkModal";
 import { useApp, type TenantRole } from "../context/AppContext";
+import { useWebRTCCall } from "../context/WebRTCCallContext";
 import { normalizePhoneNumber } from "../utils/phone";
 import { formatFirebaseAuthError } from "../utils/authErrors";
 import { UserProfileConflictError, checkAccountAvailability, type ConflictSummary } from "../utils/userAuthApi";
 import {
     IconBuilding,
     IconCheckCircle,
+    IconComputer,
+    IconMicrophone,
+    IconPictureInPicture,
     IconPlus,
     IconShield,
     IconUser,
@@ -51,8 +55,15 @@ export default function AccountPage() {
         joinOrganizationByCode,
         createOrganization,
         userInvites,
-        respondToUserInvite
+        respondToUserInvite,
+        idlePermission,
+        notificationPermission,
+        micPermission,
+        isComputerActivitySupported,
+        presenceMode,
+        requestWebCallPermissions
     } = useApp();
+    const { isPipSupported, isPipOpen, toggleCallPip } = useWebRTCCall();
 
     const currentMemberPhone = members.find((m) => m.uid === user?.uid)?.phoneNumber || "";
     const savedPhoneNumber = userProfile.phoneNumber || user?.phoneNumber || currentMemberPhone;
@@ -463,9 +474,9 @@ export default function AccountPage() {
                                                 </span>
                                             </div>
                                             <p className="text-xs text-slate-400 mt-0.5">
-                                                Rings your desktop browser while you are actively using PartyLine. When
-                                                disabled, or when you are away/idle or have the app closed, calls
-                                                automatically route directly to your cellphone first.
+                                                Rings your desktop browser even when PartyLine is open in a background
+                                                tab while you work at your computer. Automatically switches to Idle
+                                                (cell phone first) if you step away or lock your screen.
                                             </p>
                                         </div>
                                         <input
@@ -475,6 +486,192 @@ export default function AccountPage() {
                                             className="h-4 w-4 rounded border-slate-700 text-blue-600 focus:ring-blue-500 focus:ring-offset-slate-900"
                                         />
                                     </label>
+
+                                    {enableWebCalls && (
+                                        <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-3">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div>
+                                                    <p className="text-xs font-semibold text-white">
+                                                        Background Web Call Permissions &amp; Overlay
+                                                    </p>
+                                                    <p className="text-[11px] text-slate-400">
+                                                        {presenceMode === "computer_idle_detector"
+                                                            ? "Computer-wide activity detection is active."
+                                                            : "Background tab stays active while open; grant Computer Activity to auto-idle when away."}
+                                                    </p>
+                                                </div>
+                                                {(idlePermission === "prompt" ||
+                                                    notificationPermission === "default" ||
+                                                    micPermission === "prompt") && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            void requestWebCallPermissions({
+                                                                idle: true,
+                                                                notifications: true,
+                                                                microphone: true
+                                                            })
+                                                        }
+                                                        className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 transition"
+                                                    >
+                                                        Grant Recommended Permissions
+                                                    </button>
+                                                )}
+                                            </div>
+
+                                            <div className="grid gap-2 sm:grid-cols-2">
+                                                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <IconComputer className="h-4 w-4 shrink-0 text-blue-400" />
+                                                        <div className="min-w-0">
+                                                            <p className="text-xs font-medium text-slate-200 truncate">
+                                                                Computer Activity
+                                                            </p>
+                                                            <p className="text-[10px] text-slate-400 truncate">
+                                                                {isComputerActivitySupported
+                                                                    ? "Detects OS idle & screen lock"
+                                                                    : "Unsupported here (stays active)"}
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    {idlePermission === "granted" ? (
+                                                        <span className="shrink-0 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                                                            Granted
+                                                        </span>
+                                                    ) : idlePermission === "prompt" ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                void requestWebCallPermissions({
+                                                                    idle: true,
+                                                                    notifications: false,
+                                                                    microphone: false
+                                                                })
+                                                            }
+                                                            className="shrink-0 rounded bg-blue-600/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300 hover:bg-blue-600/30 transition"
+                                                        >
+                                                            Enable
+                                                        </button>
+                                                    ) : idlePermission === "denied" ? (
+                                                        <span className="shrink-0 rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                                                            Blocked
+                                                        </span>
+                                                    ) : (
+                                                        <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
+                                                            Fallback
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <IconBell className="h-4 w-4 shrink-0 text-blue-400" />
+                                                        <div className="min-w-0">
+                                                            <p className="text-xs font-medium text-slate-200 truncate">
+                                                                Desktop Notifications
+                                                            </p>
+                                                            <p className="text-[10px] text-slate-400 truncate">
+                                                                Alerts over other apps
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    {notificationPermission === "granted" ? (
+                                                        <span className="shrink-0 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                                                            Granted
+                                                        </span>
+                                                    ) : notificationPermission === "default" ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                void requestWebCallPermissions({
+                                                                    idle: false,
+                                                                    notifications: true,
+                                                                    microphone: false
+                                                                })
+                                                            }
+                                                            className="shrink-0 rounded bg-blue-600/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300 hover:bg-blue-600/30 transition"
+                                                        >
+                                                            Enable
+                                                        </button>
+                                                    ) : notificationPermission === "denied" ? (
+                                                        <span className="shrink-0 rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                                                            Blocked
+                                                        </span>
+                                                    ) : (
+                                                        <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
+                                                            N/A
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <IconMicrophone className="h-4 w-4 shrink-0 text-blue-400" />
+                                                        <div className="min-w-0">
+                                                            <p className="text-xs font-medium text-slate-200 truncate">
+                                                                Microphone Access
+                                                            </p>
+                                                            <p className="text-[10px] text-slate-400 truncate">
+                                                                Instant call pickup
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    {micPermission === "granted" ? (
+                                                        <span className="shrink-0 rounded bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                                                            Ready
+                                                        </span>
+                                                    ) : micPermission === "denied" ? (
+                                                        <span className="shrink-0 rounded bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
+                                                            Blocked
+                                                        </span>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                void requestWebCallPermissions({
+                                                                    idle: false,
+                                                                    notifications: false,
+                                                                    microphone: true
+                                                                })
+                                                            }
+                                                            className="shrink-0 rounded bg-blue-600/20 px-2 py-0.5 text-[10px] font-semibold text-blue-300 hover:bg-blue-600/30 transition"
+                                                        >
+                                                            Enable
+                                                        </button>
+                                                    )}
+                                                </div>
+
+                                                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2">
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <IconPictureInPicture className="h-4 w-4 shrink-0 text-blue-400" />
+                                                        <div className="min-w-0">
+                                                            <p className="text-xs font-medium text-slate-200 truncate">
+                                                                Floating Call Window
+                                                            </p>
+                                                            <p className="text-[10px] text-slate-400 truncate">
+                                                                {isPipSupported
+                                                                    ? "Display over other apps (PiP)"
+                                                                    : "Requires Chrome/Edge desktop"}
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    {isPipSupported ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => void toggleCallPip()}
+                                                            className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700 transition"
+                                                        >
+                                                            {isPipOpen ? "Close" : "Open PiP"}
+                                                        </button>
+                                                    ) : (
+                                                        <span className="shrink-0 rounded bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
+                                                            Unsupported
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )}
 
                                     <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 cursor-pointer hover:border-slate-700 transition">
                                         <div>

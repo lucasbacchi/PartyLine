@@ -1,13 +1,17 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useApp } from "../context/AppContext";
+import { useWebRTCCall } from "../context/WebRTCCallContext";
 import {
     IconAddressBook,
     IconBell,
     IconBuilding,
     IconCog,
+    IconComputer,
     IconFileText,
+    IconMicrophone,
     IconPhone,
+    IconPictureInPicture,
     IconPlus,
     IconUsers,
     IconCalendar,
@@ -26,16 +30,32 @@ type NavItemConfig = {
 };
 
 export default function Navbar() {
-    const { user, currentTenant, tenants, switchTenant, userProfile, toggleWebCalls, unreadSmsCount } = useApp();
+    const {
+        user,
+        currentTenant,
+        tenants,
+        switchTenant,
+        userProfile,
+        toggleWebCalls,
+        unreadSmsCount,
+        idlePermission,
+        notificationPermission,
+        micPermission,
+        presenceMode,
+        requestWebCallPermissions
+    } = useApp();
+    const { isPipSupported, isPipOpen, toggleCallPip } = useWebRTCCall();
     const location = useLocation();
     const navigate = useNavigate();
     const [isOrgMenuOpen, setIsOrgMenuOpen] = useState(false);
     const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
     const [isExtrasMenuOpen, setIsExtrasMenuOpen] = useState(false);
+    const [isWebCallsMenuOpen, setIsWebCallsMenuOpen] = useState(false);
 
     const orgMenuRef = useRef<HTMLDivElement>(null);
     const userMenuRef = useRef<HTMLDivElement>(null);
     const extrasMenuRef = useRef<HTMLDivElement>(null);
+    const webCallsMenuRef = useRef<HTMLDivElement>(null);
     const navContainerRef = useRef<HTMLElement>(null);
     const measureRowRef = useRef<HTMLDivElement>(null);
     const measureExtrasBtnRef = useRef<HTMLDivElement>(null);
@@ -150,7 +170,9 @@ export default function Navbar() {
         unreadSmsCount,
         currentTenant?.name,
         userProfile.enableWebCalls,
-        userProfile.webStatus
+        userProfile.webStatus,
+        idlePermission,
+        notificationPermission
     ]);
 
     // Close extras dropdown automatically if all items become visible
@@ -171,6 +193,9 @@ export default function Navbar() {
             }
             if (extrasMenuRef.current && !extrasMenuRef.current.contains(e.target as Node)) {
                 setIsExtrasMenuOpen(false);
+            }
+            if (webCallsMenuRef.current && !webCallsMenuRef.current.contains(e.target as Node)) {
+                setIsWebCallsMenuOpen(false);
             }
         }
         document.addEventListener("mousedown", handleClickOutside);
@@ -422,69 +447,238 @@ export default function Navbar() {
                             </Link>
                         )}
 
-                        {/* Global Web Calls quick status toggle */}
-                        <button
-                            type="button"
-                            onClick={() => toggleWebCalls()}
-                            className={`hidden sm:flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full px-2.5 py-1 text-xs font-medium border transition ${
-                                userProfile.enableWebCalls !== false
-                                    ? userProfile.webStatus === "idle"
-                                        ? "border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
-                                        : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
-                                    : "border-slate-700 bg-slate-900/60 text-slate-400 hover:bg-slate-800"
-                            }`}
-                            title={
-                                userProfile.enableWebCalls !== false
-                                    ? userProfile.webStatus === "idle"
-                                        ? "Web Calls Enabled (Status: Idle - Calls ring cell phone first). Click to toggle off."
-                                        : "Web Calls Enabled (Status: Active). Click to toggle off."
-                                    : "Web Calls Disabled (All calls route to cell phone). Click to toggle on."
-                            }
-                        >
-                            <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${
+                        {/* Global Web Calls status & background permissions popover */}
+                        <div className="relative hidden sm:block shrink-0" ref={webCallsMenuRef}>
+                            <button
+                                type="button"
+                                onClick={() => setIsWebCallsMenuOpen((prev) => !prev)}
+                                aria-expanded={isWebCallsMenuOpen}
+                                className={`flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-full px-2.5 py-1 text-xs font-medium border transition cursor-pointer ${
                                     userProfile.enableWebCalls !== false
                                         ? userProfile.webStatus === "idle"
-                                            ? "bg-amber-400 animate-pulse"
-                                            : "bg-emerald-400 animate-pulse"
-                                        : "bg-slate-500"
+                                            ? "border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
+                                            : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
+                                        : "border-slate-700 bg-slate-900/60 text-slate-400 hover:bg-slate-800"
                                 }`}
-                            />
-                            <span className="inline-grid place-items-center">
+                                title={
+                                    userProfile.enableWebCalls !== false
+                                        ? userProfile.webStatus === "idle"
+                                            ? "Web Calls Enabled (Idle — Calls ring cell phone first). Click for controls & permissions."
+                                            : "Web Calls Enabled (Active in background). Click for controls & permissions."
+                                        : "Web Calls Disabled (All calls route to cell phone). Click to enable."
+                                }
+                            >
                                 <span
-                                    className={`col-start-1 row-start-1 ${
-                                        userProfile.enableWebCalls !== false && userProfile.webStatus === "idle"
-                                            ? ""
-                                            : "invisible"
+                                    className={`h-2 w-2 shrink-0 rounded-full ${
+                                        userProfile.enableWebCalls !== false
+                                            ? userProfile.webStatus === "idle"
+                                                ? "bg-amber-400 animate-pulse"
+                                                : "bg-emerald-400 animate-pulse"
+                                            : "bg-slate-500"
                                     }`}
-                                    aria-hidden={
-                                        !(userProfile.enableWebCalls !== false && userProfile.webStatus === "idle")
-                                    }
-                                >
-                                    Idle: Cell First
+                                />
+                                <span className="inline-grid place-items-center">
+                                    <span
+                                        className={`col-start-1 row-start-1 ${
+                                            userProfile.enableWebCalls !== false && userProfile.webStatus === "idle"
+                                                ? ""
+                                                : "invisible"
+                                        }`}
+                                        aria-hidden={
+                                            !(userProfile.enableWebCalls !== false && userProfile.webStatus === "idle")
+                                        }
+                                    >
+                                        Idle: Cell First
+                                    </span>
+                                    <span
+                                        className={`col-start-1 row-start-1 ${
+                                            userProfile.enableWebCalls !== false && userProfile.webStatus !== "idle"
+                                                ? ""
+                                                : "invisible"
+                                        }`}
+                                        aria-hidden={
+                                            !(userProfile.enableWebCalls !== false && userProfile.webStatus !== "idle")
+                                        }
+                                    >
+                                        Web Calls: On
+                                    </span>
+                                    <span
+                                        className={`col-start-1 row-start-1 ${
+                                            userProfile.enableWebCalls === false ? "" : "invisible"
+                                        }`}
+                                        aria-hidden={userProfile.enableWebCalls !== false}
+                                    >
+                                        Calls: Cell Only
+                                    </span>
                                 </span>
-                                <span
-                                    className={`col-start-1 row-start-1 ${
-                                        userProfile.enableWebCalls !== false && userProfile.webStatus !== "idle"
-                                            ? ""
-                                            : "invisible"
-                                    }`}
-                                    aria-hidden={
-                                        !(userProfile.enableWebCalls !== false && userProfile.webStatus !== "idle")
-                                    }
-                                >
-                                    Web Calls: On
-                                </span>
-                                <span
-                                    className={`col-start-1 row-start-1 ${
-                                        userProfile.enableWebCalls === false ? "" : "invisible"
-                                    }`}
-                                    aria-hidden={userProfile.enableWebCalls !== false}
-                                >
-                                    Calls: Cell Only
-                                </span>
-                            </span>
-                        </button>
+                                {userProfile.enableWebCalls !== false &&
+                                    (idlePermission === "prompt" || notificationPermission === "default") && (
+                                        <span
+                                            className="ml-0.5 h-1.5 w-1.5 rounded-full bg-blue-400"
+                                            title="Background permissions available"
+                                        />
+                                    )}
+                            </button>
+
+                            {isWebCallsMenuOpen && (
+                                <div className="absolute right-0 mt-2 w-80 origin-top-right rounded-2xl border border-slate-800 bg-slate-900 p-3 shadow-2xl ring-1 ring-black/50 z-50 space-y-3">
+                                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                                        <div>
+                                            <p className="text-xs font-semibold text-white">Receive Web Calls</p>
+                                            <p className="text-[11px] text-slate-400">
+                                                {userProfile.enableWebCalls === false
+                                                    ? "Off: Always rings cell phone"
+                                                    : userProfile.webStatus === "idle"
+                                                      ? "Idle (computer away/locked)"
+                                                      : presenceMode === "computer_idle_detector"
+                                                        ? "Active at computer (background OK)"
+                                                        : "Active while tab is open"}
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => void toggleWebCalls()}
+                                            aria-label="Toggle Receive Web Calls"
+                                            className={`w-9 h-5 flex items-center rounded-full p-0.5 transition-colors cursor-pointer ${
+                                                userProfile.enableWebCalls !== false
+                                                    ? "bg-emerald-600 justify-end"
+                                                    : "bg-slate-700 justify-start"
+                                            }`}
+                                        >
+                                            <div className="bg-white w-4 h-4 rounded-full shadow-md" />
+                                        </button>
+                                    </div>
+
+                                    {userProfile.enableWebCalls !== false && (
+                                        <>
+                                            {(idlePermission === "prompt" ||
+                                                notificationPermission === "default" ||
+                                                micPermission === "prompt") && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        void requestWebCallPermissions({
+                                                            idle: true,
+                                                            notifications: true,
+                                                            microphone: true
+                                                        })
+                                                    }
+                                                    className="w-full rounded-xl bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition shadow-sm shadow-blue-600/30"
+                                                >
+                                                    Enable Background Call Permissions
+                                                </button>
+                                            )}
+
+                                            <div className="space-y-1.5 text-xs">
+                                                <div className="flex items-center justify-between rounded-lg bg-slate-950/60 px-2.5 py-1.5">
+                                                    <span className="flex items-center gap-2 text-slate-300">
+                                                        <IconComputer className="h-3.5 w-3.5 text-slate-400" />
+                                                        Computer Activity
+                                                    </span>
+                                                    {idlePermission === "granted" ? (
+                                                        <span className="text-[11px] font-semibold text-emerald-400">
+                                                            Granted
+                                                        </span>
+                                                    ) : idlePermission === "prompt" ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                void requestWebCallPermissions({
+                                                                    idle: true,
+                                                                    notifications: false,
+                                                                    microphone: false
+                                                                })
+                                                            }
+                                                            className="text-[11px] font-semibold text-blue-400 hover:text-blue-300"
+                                                        >
+                                                            Enable
+                                                        </button>
+                                                    ) : idlePermission === "denied" ? (
+                                                        <span className="text-[11px] text-rose-400">Blocked</span>
+                                                    ) : (
+                                                        <span className="text-[11px] text-slate-400">Bg Active</span>
+                                                    )}
+                                                </div>
+
+                                                <div className="flex items-center justify-between rounded-lg bg-slate-950/60 px-2.5 py-1.5">
+                                                    <span className="flex items-center gap-2 text-slate-300">
+                                                        <IconBell className="h-3.5 w-3.5 text-slate-400" />
+                                                        Desktop Alerts
+                                                    </span>
+                                                    {notificationPermission === "granted" ? (
+                                                        <span className="text-[11px] font-semibold text-emerald-400">
+                                                            Granted
+                                                        </span>
+                                                    ) : notificationPermission === "default" ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                void requestWebCallPermissions({
+                                                                    idle: false,
+                                                                    notifications: true,
+                                                                    microphone: false
+                                                                })
+                                                            }
+                                                            className="text-[11px] font-semibold text-blue-400 hover:text-blue-300"
+                                                        >
+                                                            Enable
+                                                        </button>
+                                                    ) : notificationPermission === "denied" ? (
+                                                        <span className="text-[11px] text-rose-400">Blocked</span>
+                                                    ) : (
+                                                        <span className="text-[11px] text-slate-500">Unsupported</span>
+                                                    )}
+                                                </div>
+
+                                                <div className="flex items-center justify-between rounded-lg bg-slate-950/60 px-2.5 py-1.5">
+                                                    <span className="flex items-center gap-2 text-slate-300">
+                                                        <IconMicrophone className="h-3.5 w-3.5 text-slate-400" />
+                                                        Microphone
+                                                    </span>
+                                                    {micPermission === "granted" ? (
+                                                        <span className="text-[11px] font-semibold text-emerald-400">
+                                                            Ready
+                                                        </span>
+                                                    ) : micPermission === "denied" ? (
+                                                        <span className="text-[11px] text-rose-400">Blocked</span>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() =>
+                                                                void requestWebCallPermissions({
+                                                                    idle: false,
+                                                                    notifications: false,
+                                                                    microphone: true
+                                                                })
+                                                            }
+                                                            className="text-[11px] font-semibold text-blue-400 hover:text-blue-300"
+                                                        >
+                                                            Enable
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {isPipSupported && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        void toggleCallPip();
+                                                        setIsWebCallsMenuOpen(false);
+                                                    }}
+                                                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition"
+                                                >
+                                                    <IconPictureInPicture className="h-3.5 w-3.5 text-blue-400" />
+                                                    {isPipOpen
+                                                        ? "Close Floating Call Monitor"
+                                                        : "Float Over Other Apps (PiP)"}
+                                                </button>
+                                            )}
+                                        </>
+                                    )}
+                                </div>
+                            )}
+                        </div>
 
                         {/* User profile dropdown */}
                         <div className="relative shrink-0" ref={userMenuRef}>
@@ -518,8 +712,8 @@ export default function Navbar() {
                                                 <p className="text-[10px] text-slate-400">
                                                     {userProfile.enableWebCalls !== false
                                                         ? userProfile.webStatus === "idle"
-                                                            ? "Active (Idle: rings cell phone first)"
-                                                            : "Active & Ringing on Desktop"
+                                                            ? "Idle (away — rings cell phone first)"
+                                                            : "Active (works in background tabs)"
                                                         : "Off: Always rings cell phone"}
                                                 </p>
                                             </div>

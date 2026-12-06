@@ -13,7 +13,8 @@ import {
     writeBatch
 } from "firebase/firestore";
 import { db, getFirebaseAppCheckToken } from "../firebase";
-import { useUser, type UserProfile } from "./UserContext";
+import { useUser, type PresenceMode, type UserProfile } from "./UserContext";
+import type { IdlePermissionState, MicPermissionState, NotificationPermissionState } from "../utils/webCallPermissions";
 import { normalizePhoneNumber } from "../utils/phone";
 import { logClientAuditEvent } from "../utils/auditClient";
 import type { User } from "firebase/auth";
@@ -169,6 +170,18 @@ type AppContextType = {
     userProfile: UserProfile;
     linkedProviders: string[];
     isAuthLoading: boolean;
+    idlePermission: IdlePermissionState;
+    notificationPermission: NotificationPermissionState;
+    micPermission: MicPermissionState;
+    isComputerActivitySupported: boolean;
+    isPipSupported: boolean;
+    presenceMode: PresenceMode;
+    requestWebCallPermissions: (opts?: { idle?: boolean; notifications?: boolean; microphone?: boolean }) => Promise<{
+        idle: IdlePermissionState;
+        notifications: NotificationPermissionState;
+        microphone: MicPermissionState;
+    }>;
+    refreshWebCallPermissions: () => Promise<void>;
     updateUserProfile: (profile: Partial<UserProfile>) => Promise<void>;
     toggleWebCalls: () => Promise<void>;
     refreshAuthUser: () => Promise<User | null>;
@@ -207,6 +220,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         userProfile,
         linkedProviders,
         isAuthLoading,
+        idlePermission,
+        notificationPermission,
+        micPermission,
+        isComputerActivitySupported,
+        isPipSupported,
+        presenceMode,
+        requestWebCallPermissions,
+        refreshWebCallPermissions,
         updateUserProfile,
         toggleWebCalls,
         refreshAuthUser,
@@ -1821,6 +1842,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 userProfile,
                 linkedProviders,
                 isAuthLoading,
+                idlePermission,
+                notificationPermission,
+                micPermission,
+                isComputerActivitySupported,
+                isPipSupported,
+                presenceMode,
+                requestWebCallPermissions,
+                refreshWebCallPermissions,
                 updateUserProfile,
                 toggleWebCalls,
                 refreshAuthUser,

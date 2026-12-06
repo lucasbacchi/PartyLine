@@ -432,3 +432,32 @@ export function IconList(props: SVGProps<SVGSVGElement>) {
         </svg>
     );
 }
+
+export function IconPictureInPicture(props: SVGProps<SVGSVGElement>) {
+    return (
+        <svg fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
+            <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M3.75 5.25A2.25 2.25 0 016 3h12a2.25 2.25 0 012.25 2.25v13.5A2.25 2.25 0 0118 21H6a2.25 2.25 0 01-2.25-2.25V5.25z"
+            />
+            <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M11.25 12.75h6a.75.75 0 01.75.75v3.75a.75.75 0 01-.75.75h-6a.75.75 0 01-.75-.75V13.5a.75.75 0 01.75-.75z"
+            />
+        </svg>
+    );
+}
+
+export function IconComputer(props: SVGProps<SVGSVGElement>) {
+    return (
+        <svg fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" {...props}>
+            <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M9 17.25v1.007a3 3 0 01-.879 2.122L7.5 21h9l-.621-.621A3 3 0 0115 18.257V17.25m6-12V15a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 15V5.25m18 0A2.25 2.25 0 0018.75 3H5.25A2.25 2.25 0 003 5.25m18 0V12a2.25 2.25 0 01-2.25 2.25H5.25A2.25 2.25 0 013 12V5.25"
+            />
+        </svg>
+    );
+}
