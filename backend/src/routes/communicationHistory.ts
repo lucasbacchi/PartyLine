@@ -87,11 +87,100 @@ function handleInvalidQuery(error: unknown, res: Response): boolean {
     return true;
 }
 
-async function loadTenantNumbers(tenantId: string): Promise<{ exists: boolean; numbers: string[] }> {
+type SmsEventMeta = {
+    isProxyRelay: boolean;
+    direction?: string;
+    sentByName?: string | null;
+    proxyStatus?: string;
+};
+
+const SMS_META_POSITIVE_TTL_MS = 10 * 60_000;
+const SMS_META_NEGATIVE_TTL_MS = 20_000;
+const SMS_META_CACHE_MAX = 5000;
+const smsEventMetaCache = new Map<string, { meta: SmsEventMeta | null; expiresAt: number }>();
+
+function cacheSmsEventMeta(tenantId: string, sid: string, meta: SmsEventMeta | null): void {
+    if (!sid) return;
+    if (smsEventMetaCache.size >= SMS_META_CACHE_MAX) {
+        smsEventMetaCache.clear();
+    }
+    const ttl = meta ? SMS_META_POSITIVE_TTL_MS : SMS_META_NEGATIVE_TTL_MS;
+    smsEventMetaCache.set(`${tenantId}::${sid}`, { meta, expiresAt: Date.now() + ttl });
+}
+
+async function resolveSmsEventMetaBySids(tenantId: string, sids: string[]): Promise<Map<string, SmsEventMeta>> {
+    const out = new Map<string, SmsEventMeta>();
+    const missing: string[] = [];
+    const now = Date.now();
+
+    for (const sid of sids) {
+        if (!sid) continue;
+        const cached = smsEventMetaCache.get(`${tenantId}::${sid}`);
+        if (cached && cached.expiresAt > now) {
+            if (cached.meta) out.set(sid, cached.meta);
+        } else {
+            missing.push(sid);
+        }
+    }
+
+    if (missing.length === 0) return out;
+
+    const CHUNK = 30; // Firestore 'in' operator supports up to 30 values
+    const queries: Array<Promise<FirebaseFirestore.QuerySnapshot>> = [];
+    for (let i = 0; i < missing.length; i += CHUNK) {
+        const slice = missing.slice(i, i + CHUNK);
+        queries.push(db.collection("twilio_events").where("sid", "in", slice).get());
+    }
+
+    const snapshots = await Promise.all(queries);
+    const foundSids = new Set<string>();
+    for (const snap of snapshots) {
+        for (const docSnap of snap.docs) {
+            const d = docSnap.data();
+            if (d.tenantId !== tenantId || d.type !== "sms" || typeof d.sid !== "string" || !d.sid) continue;
+            foundSids.add(d.sid);
+            const meta: SmsEventMeta = {
+                isProxyRelay: d.isProxyRelay === true,
+                direction: typeof d.direction === "string" ? d.direction : undefined,
+                sentByName:
+                    typeof d.proxiedFromHostName === "string"
+                        ? d.proxiedFromHostName
+                        : typeof d.sentByName === "string"
+                          ? d.sentByName
+                          : null,
+                proxyStatus: typeof d.proxyStatus === "string" ? d.proxyStatus : undefined
+            };
+            out.set(d.sid, meta);
+            cacheSmsEventMeta(tenantId, d.sid, meta);
+        }
+    }
+
+    for (const sid of missing) {
+        if (!foundSids.has(sid)) {
+            cacheSmsEventMeta(tenantId, sid, null);
+        }
+    }
+
+    return out;
+}
+
+async function loadTenantNumbers(
+    tenantId: string,
+    cachedTenantData?: Record<string, unknown>
+): Promise<{ exists: boolean; numbers: string[]; name?: string }> {
+    if (cachedTenantData) {
+        return {
+            exists: cachedTenantData.isDeleted !== true,
+            numbers: getPhoneNumbers(cachedTenantData.phoneNumbers),
+            name: typeof cachedTenantData.name === "string" ? cachedTenantData.name : undefined
+        };
+    }
     const tenant = await db.collection("tenants").doc(tenantId).get();
+    const data = tenant.data();
     return {
-        exists: tenant.exists,
-        numbers: getPhoneNumbers(tenant.data()?.phoneNumbers)
+        exists: tenant.exists && data?.isDeleted !== true,
+        numbers: getPhoneNumbers(data?.phoneNumbers),
+        name: typeof data?.name === "string" ? data.name : undefined
     };
 }
 
@@ -109,7 +198,7 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
     }
 
     try {
-        const tenant = await loadTenantNumbers(tenantId);
+        const tenant = await loadTenantNumbers(tenantId, res.locals.tenantData as Record<string, unknown> | undefined);
         if (!tenant.exists) {
             res.status(404).json({ error: "Organization not found." });
             return;
@@ -122,8 +211,8 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
         const client = getTwilioClient();
         const callsBySid = new Map<string, CallHistoryItem>();
 
-        // Load voicemails and call recordings for tenant from Firestore
-        const recordingsSnap = await db.collection("recordings").where("tenantId", "==", tenantId).get();
+        // Load voicemails and call recordings for tenant from Firestore (bounded)
+        const recordingsSnap = await db.collection("recordings").where("tenantId", "==", tenantId).limit(200).get();
         const recordingsByCallSid = new Map<
             string,
             {
@@ -347,7 +436,7 @@ router.get("/texts", requireTenantMember, async (req: Request, res: Response) =>
     }
 
     try {
-        const tenant = await loadTenantNumbers(tenantId);
+        const tenant = await loadTenantNumbers(tenantId, res.locals.tenantData as Record<string, unknown> | undefined);
         if (!tenant.exists) {
             res.status(404).json({ error: "Organization not found." });
             return;
@@ -360,63 +449,48 @@ router.get("/texts", requireTenantMember, async (req: Request, res: Response) =>
         const client = getTwilioClient();
         const fetchLimit = Math.min(100, limit * 2);
 
-        const eventsSnap = await db.collection("twilio_events").where("tenantId", "==", tenantId).get();
-        const smsEventMetaBySid = new Map<
-            string,
-            { isProxyRelay: boolean; direction?: string; sentByName?: string | null; proxyStatus?: string }
-        >();
-        for (const docSnap of eventsSnap.docs) {
-            const d = docSnap.data();
-            if (d.type !== "sms" || typeof d.sid !== "string" || !d.sid) continue;
-            smsEventMetaBySid.set(d.sid, {
-                isProxyRelay: d.isProxyRelay === true,
-                direction: typeof d.direction === "string" ? d.direction : undefined,
-                sentByName:
-                    typeof d.proxiedFromHostName === "string"
-                        ? d.proxiedFromHostName
-                        : typeof d.sentByName === "string"
-                          ? d.sentByName
-                          : null,
-                proxyStatus: typeof d.proxyStatus === "string" ? d.proxyStatus : undefined
-            });
-        }
+        const twilioBatches = await Promise.all(
+            tenant.numbers.map(async (phoneNumber) => {
+                const [toNumber, fromNumber] = await Promise.all([
+                    client.messages.list({ to: phoneNumber, limit: fetchLimit }),
+                    client.messages.list({ from: phoneNumber, limit: fetchLimit })
+                ]);
+                return [...toNumber, ...fromNumber];
+            })
+        );
+        const allTwilioMessages = twilioBatches.flat();
+        const uniqueSids = [...new Set(allTwilioMessages.map((m) => m.sid).filter(Boolean))];
+        const smsEventMetaBySid = await resolveSmsEventMetaBySids(tenantId, uniqueSids);
 
         const messagesBySid = new Map<string, TextHistoryItem>();
-        for (const phoneNumber of tenant.numbers) {
-            const [toNumber, fromNumber] = await Promise.all([
-                client.messages.list({ to: phoneNumber, limit: fetchLimit }),
-                client.messages.list({ from: phoneNumber, limit: fetchLimit })
-            ]);
-
-            for (const message of [...toNumber, ...fromNumber]) {
-                const meta = smsEventMetaBySid.get(message.sid);
-                if (meta?.isProxyRelay || isLegacyProxyMessageBody(message.body)) {
-                    continue;
-                }
-
-                const effectiveDirection = meta?.direction ?? message.direction;
-                let via: TextHistoryItem["via"] = null;
-                if (effectiveDirection === "outbound-proxy") {
-                    via = "sms-proxy";
-                } else if (effectiveDirection === "outbound-api") {
-                    via = "web";
-                } else if (effectiveDirection === "outbound-reply") {
-                    via = "auto-reply";
-                }
-
-                messagesBySid.set(message.sid, {
-                    sid: message.sid,
-                    from: message.from,
-                    to: message.to,
-                    body: message.body.slice(0, 1600),
-                    status: message.status,
-                    direction: effectiveDirection,
-                    createdAt: message.dateCreated?.toISOString() ?? null,
-                    sentAt: message.dateSent?.toISOString() ?? null,
-                    sentByName: meta?.sentByName ?? null,
-                    via
-                });
+        for (const message of allTwilioMessages) {
+            const meta = smsEventMetaBySid.get(message.sid);
+            if (meta?.isProxyRelay || isLegacyProxyMessageBody(message.body)) {
+                continue;
             }
+
+            const effectiveDirection = meta?.direction ?? message.direction;
+            let via: TextHistoryItem["via"] = null;
+            if (effectiveDirection === "outbound-proxy") {
+                via = "sms-proxy";
+            } else if (effectiveDirection === "outbound-api") {
+                via = "web";
+            } else if (effectiveDirection === "outbound-reply") {
+                via = "auto-reply";
+            }
+
+            messagesBySid.set(message.sid, {
+                sid: message.sid,
+                from: message.from,
+                to: message.to,
+                body: message.body.slice(0, 1600),
+                status: message.status,
+                direction: effectiveDirection,
+                createdAt: message.dateCreated?.toISOString() ?? null,
+                sentAt: message.dateSent?.toISOString() ?? null,
+                sentByName: meta?.sentByName ?? null,
+                via
+            });
         }
 
         const messages = [...messagesBySid.values()]
@@ -444,17 +518,14 @@ router.post("/texts", requireTenantNonViewer, writeRateLimit, async (req: Reques
         const normalizedTo = typeof to === "string" ? normalizePhoneNumber(to) : null;
         const cleanTo = validateTwilioPhoneNumber(normalizedTo ?? to, "to");
 
-        const tenantDoc = await db.collection("tenants").doc(tenantId).get();
-        const tenantNumbers = getPhoneNumbers(tenantDoc.data()?.phoneNumbers);
-        if (!tenantDoc.exists || tenantNumbers.length === 0) {
+        const tenant = await loadTenantNumbers(tenantId, res.locals.tenantData as Record<string, unknown> | undefined);
+        const tenantNumbers = tenant.numbers;
+        if (!tenant.exists || tenantNumbers.length === 0) {
             res.status(400).json({ error: "Organization has no configured phone numbers to send from." });
             return;
         }
 
-        const tenantName =
-            typeof tenantDoc.data()?.name === "string" && tenantDoc.data()!.name.trim()
-                ? tenantDoc.data()!.name.trim()
-                : "PartyLine";
+        const tenantName = tenant.name && tenant.name.trim() ? tenant.name.trim() : "PartyLine";
 
         // Pick requested 'from' or tenant's primary/first number
         let senderNumber = tenantNumbers[0];
@@ -491,7 +562,7 @@ router.post("/texts", requireTenantNonViewer, writeRateLimit, async (req: Reques
             body: finalBody
         });
 
-        // Store event in twilio_events
+        // Store event in twilio_events and warm cache
         await db.collection("twilio_events").add({
             type: "sms",
             sid: sent.sid,
@@ -504,6 +575,11 @@ router.post("/texts", requireTenantNonViewer, writeRateLimit, async (req: Reques
             sentByUid: senderUid ?? null,
             sentByName: senderName,
             receivedAt: new Date()
+        });
+        cacheSmsEventMeta(tenantId, sent.sid, {
+            isProxyRelay: false,
+            direction: "outbound-api",
+            sentByName: senderName
         });
         void recordAuditLog({
             category: "twilio",

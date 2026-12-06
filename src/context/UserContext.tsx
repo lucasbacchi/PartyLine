@@ -273,7 +273,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
 
         const uid = user.uid;
         const IDLE_THRESHOLD_MS = 3 * 60 * 1000;
-        const HEARTBEAT_INTERVAL_MS = 30 * 1000;
+        const HEARTBEAT_INTERVAL_MS = 90 * 1000;
 
         const updateFirestoreStatus = (status: "active" | "idle" | "offline") => {
             if (authFlowActiveRef.current || !hasUserDocRef.current) return;

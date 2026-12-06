@@ -47,13 +47,15 @@ export type TenantMembership = {
     displayName?: string;
     email?: string;
     phoneNumber?: string;
+    tenantData?: Record<string, unknown>;
 };
 
 export async function fetchTenantMembership(tenantId: string, uid: string): Promise<TenantMembership | null> {
-    const tenantDoc = await db.collection("tenants").doc(tenantId).get();
+    const [tenantDoc, memberDoc] = await Promise.all([
+        db.collection("tenants").doc(tenantId).get(),
+        db.collection("tenants").doc(tenantId).collection("members").doc(uid).get()
+    ]);
     if (!tenantDoc.exists || tenantDoc.data()?.isDeleted === true) return null;
-
-    const memberDoc = await db.collection("tenants").doc(tenantId).collection("members").doc(uid).get();
     if (!memberDoc.exists) return null;
     const data = memberDoc.data()!;
     if (data.isDeleted === true) return null;
@@ -63,7 +65,8 @@ export async function fetchTenantMembership(tenantId: string, uid: string): Prom
         active: data.active !== false,
         displayName: data.displayName,
         email: data.email,
-        phoneNumber: data.phoneNumber
+        phoneNumber: data.phoneNumber,
+        tenantData: tenantDoc.data() ?? {}
     };
 }
 
@@ -92,6 +95,9 @@ export async function requireTenantMember(req: Request, res: Response, next: Nex
 
         res.locals.tenantMembership = membership;
         res.locals.tenantRole = membership.role;
+        if (membership.tenantData) {
+            res.locals.tenantData = membership.tenantData;
+        }
         next();
     } catch (error) {
         res.status(400).json({ error: error instanceof Error ? error.message : "Tenant verification failed." });
@@ -122,6 +128,9 @@ export async function requireTenantAdmin(req: Request, res: Response, next: Next
 
         res.locals.tenantMembership = membership;
         res.locals.tenantRole = membership.role;
+        if (membership.tenantData) {
+            res.locals.tenantData = membership.tenantData;
+        }
         next();
     } catch (error) {
         res.status(400).json({ error: error instanceof Error ? error.message : "Tenant verification failed." });
@@ -157,6 +166,9 @@ export async function requireTenantNonViewer(req: Request, res: Response, next: 
 
         res.locals.tenantMembership = membership;
         res.locals.tenantRole = membership.role;
+        if (membership.tenantData) {
+            res.locals.tenantData = membership.tenantData;
+        }
         next();
     } catch (error) {
         res.status(400).json({ error: error instanceof Error ? error.message : "Tenant verification failed." });

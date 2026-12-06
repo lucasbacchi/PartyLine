@@ -9,6 +9,7 @@ import {
     backfillTwilioEventsToAuditLogs,
     pruneAuditLogs,
     recordAuditLog,
+    scheduleThrottledPrune,
     type AuditCategory,
     type AuditSeverity
 } from "../auditLog.js";
@@ -92,7 +93,7 @@ export const adminAuditRouter = Router();
 // GET /admin/audit-logs - List, filter, and summarize audit logs (Admin only)
 adminAuditRouter.get("/", async (req: Request, res: Response) => {
     try {
-        await pruneAuditLogs();
+        scheduleThrottledPrune();
 
         let snap = await db.collection("audit_logs").orderBy("createdAt", "desc").limit(AUDIT_MAX_EVENTS).get();
 

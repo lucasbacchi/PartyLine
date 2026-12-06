@@ -19,7 +19,7 @@ export type AuditSource = "backend" | "twilio-webhook" | "web-client" | "admin-a
 
 export const AUDIT_RETENTION_DAYS = 30;
 export const AUDIT_MAX_EVENTS = 1000;
-const PRUNE_THROTTLE_MS = 30_000;
+const PRUNE_THROTTLE_MS = 15 * 60_000;
 
 let lastPruneTimestamp = 0;
 let activePrunePromise: Promise<{ deletedByAge: number; deletedByCap: number; remaining: number }> | null = null;
@@ -125,32 +125,33 @@ export async function pruneAuditLogs(): Promise<{ deletedByAge: number; deletedB
             const now = Date.now();
             const cutoff = new Date(now - AUDIT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
 
-            // 1. Delete entries older than 30 days
-            const expiredSnap = await db.collection("audit_logs").where("createdAt", "<", cutoff).get();
-            const expiredIds = new Set(expiredSnap.docs.map((d: QueryDocumentSnapshot) => d.id));
+            // 1. Delete expired entries (> 30 days) in bounded batches
+            const expiredSnap = await db.collection("audit_logs").where("createdAt", "<", cutoff).limit(400).get();
             const deletedByAge = await deleteDocRefsInBatches(
                 expiredSnap.docs.map((d: QueryDocumentSnapshot) => d.ref)
             );
 
-            // 2. Enforce 1,000-event cap
-            const orderedSnap = await db
-                .collection("audit_logs")
-                .orderBy("createdAt", "desc")
-                .select("createdAt")
-                .get();
-            const activeDocs = orderedSnap.docs.filter((d: QueryDocumentSnapshot) => !expiredIds.has(d.id));
+            // 2. Check total count cheaply (1 read per 1,000 entries) before fetching any overflow docs to delete
+            const countSnap = await db.collection("audit_logs").count().get();
+            const totalCount = countSnap.data().count;
 
             let deletedByCap = 0;
-            if (activeDocs.length > AUDIT_MAX_EVENTS) {
-                const overflowRefs = activeDocs.slice(AUDIT_MAX_EVENTS).map((d: QueryDocumentSnapshot) => d.ref);
-                deletedByCap = await deleteDocRefsInBatches(overflowRefs);
+            if (totalCount > AUDIT_MAX_EVENTS) {
+                const excess = Math.min(400, totalCount - AUDIT_MAX_EVENTS);
+                const overflowSnap = await db
+                    .collection("audit_logs")
+                    .orderBy("createdAt", "asc")
+                    .limit(excess)
+                    .select("createdAt")
+                    .get();
+                deletedByCap = await deleteDocRefsInBatches(overflowSnap.docs.map((d: QueryDocumentSnapshot) => d.ref));
             }
 
             lastPruneTimestamp = Date.now();
             return {
                 deletedByAge,
                 deletedByCap,
-                remaining: Math.min(activeDocs.length, AUDIT_MAX_EVENTS)
+                remaining: Math.max(0, totalCount - deletedByCap)
             };
         } finally {
             activePrunePromise = null;
@@ -160,7 +161,7 @@ export async function pruneAuditLogs(): Promise<{ deletedByAge: number; deletedB
     return activePrunePromise;
 }
 
-function scheduleThrottledPrune(): void {
+export function scheduleThrottledPrune(): void {
     if (Date.now() - lastPruneTimestamp < PRUNE_THROTTLE_MS) return;
     pruneAuditLogs().catch((err) => console.warn("Background audit log prune warning:", err));
 }

@@ -1648,21 +1648,29 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
     };
 
-    // Fetch SMS messages on tenant/user change and poll every 30s for unread badge updates
+    const smsUserRef = React.useRef(user);
+    useEffect(() => {
+        smsUserRef.current = user;
+    }, [user]);
+
+    // Fetch SMS messages on tenant/user change and poll every 60s when visible for unread badge updates
     useEffect(() => {
         if (isLoadingTenants) return;
-        if (!currentTenant?.id || !user) {
+        const activeUser = smsUserRef.current;
+        if (!currentTenant?.id || !activeUser) {
             setSmsMessages([]);
             setSmsError(null);
             setIsLoadingSms(false);
             return;
         }
 
+        const tenantId = currentTenant.id;
         const controller = new AbortController();
+        let lastFetchedAt = Date.now();
         setIsLoadingSms(true);
         setSmsError(null);
 
-        fetchTwilioTexts(user, currentTenant.id, controller.signal)
+        fetchTwilioTexts(activeUser, tenantId, controller.signal)
             .then((list) => {
                 setSmsMessages(list);
             })
@@ -1675,19 +1683,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 if (!controller.signal.aborted) setIsLoadingSms(false);
             });
 
-        const intervalId = window.setInterval(() => {
-            fetchTwilioTexts(user, currentTenant.id)
+        const refreshSmsInBackground = () => {
+            const currentUser = smsUserRef.current;
+            if (!currentUser || document.visibilityState === "hidden") return;
+            lastFetchedAt = Date.now();
+            fetchTwilioTexts(currentUser, tenantId)
                 .then((list) => setSmsMessages(list))
                 .catch(() => {
                     // Ignore background poll errors
                 });
-        }, 30_000);
+        };
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === "visible" && Date.now() - lastFetchedAt > 30_000) {
+                refreshSmsInBackground();
+            }
+        };
+
+        const intervalId = window.setInterval(refreshSmsInBackground, 60_000);
+        document.addEventListener("visibilitychange", handleVisibilityChange);
 
         return () => {
             controller.abort();
             window.clearInterval(intervalId);
+            document.removeEventListener("visibilitychange", handleVisibilityChange);
         };
-    }, [currentTenant?.id, isLoadingTenants, user]);
+    }, [currentTenant?.id, isLoadingTenants, user?.uid]);
 
     // Compute latest human reply timestamp per contact (outbound-api or outbound-proxy)
     // Auto-replies (outbound-reply) do NOT mark inbound messages as read.

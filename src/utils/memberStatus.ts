@@ -30,7 +30,7 @@ export type ActiveEventAssignment = {
     backupPhone?: string;
 };
 
-export const SESSION_FRESHNESS_MS = 150_000;
+export const SESSION_FRESHNESS_MS = 210_000;
 
 export function useNowTick(intervalMs = 30_000): number {
     const [nowTick, setNowTick] = useState<number>(() => Date.now());
