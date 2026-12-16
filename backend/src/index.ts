@@ -31,7 +31,7 @@ import usersRouter from "./routes/users.js";
 import tenantsRouter from "./routes/tenants.js";
 import membersRouter from "./routes/members.js";
 import phoneNumbersRouter from "./routes/phoneNumbers.js";
-import eventsRouter, { isEventCurrentlyActive } from "./routes/events.js";
+import eventsRouter, { selectActiveEventDoc } from "./routes/events.js";
 import invitesRouter from "./routes/invites.js";
 import joinRouter from "./routes/join.js";
 import twilioNumbersRouter from "./routes/twilioNumbers.js";
@@ -238,15 +238,35 @@ interface VoiceTenantRecord {
 
 type DialTargetContainer = ReturnType<twilio.twiml.VoiceResponse["dial"]>;
 
+async function updateCallTwilioEvent(
+    callSid: string | null | undefined,
+    updates: Record<string, unknown>
+): Promise<void> {
+    if (!callSid) return;
+    try {
+        const snap = await db.collection("twilio_events").where("sid", "==", callSid).limit(5).get();
+        if (snap.empty) return;
+        await Promise.all(
+            snap.docs
+                .filter((doc) => doc.data()?.type === "call")
+                .map((doc) => doc.ref.set({ ...updates, updatedAt: new Date() }, { merge: true }))
+        );
+    } catch (err) {
+        console.warn(`Failed to update twilio_events for CallSid ${callSid}:`, err);
+    }
+}
+
 function buildDialStatusUrl(params: {
     tenantId: string;
     eventId: string;
     attempt: "primary" | "backup" | "fallback";
+    stage?: "web" | "phone";
     caller: string;
     to: string;
 }): string {
+    const stageParam = params.stage ? `&stage=${params.stage}` : "";
     return getPublicUrl(
-        `/twilio/webhooks/voice/dial-status?tenantId=${encodeURIComponent(params.tenantId)}&eventId=${encodeURIComponent(params.eventId)}&attempt=${params.attempt}&caller=${encodeURIComponent(params.caller)}&to=${encodeURIComponent(params.to)}`
+        `/twilio/webhooks/voice/dial-status?tenantId=${encodeURIComponent(params.tenantId)}&eventId=${encodeURIComponent(params.eventId)}&attempt=${params.attempt}${stageParam}&caller=${encodeURIComponent(params.caller)}&to=${encodeURIComponent(params.to)}`
     );
 }
 
@@ -294,9 +314,20 @@ async function resolveMemberDialTargets(params: {
     roleLabel: "primary" | "backup" | "fallback";
     orgEnableWebCalls: boolean;
     now: Date;
+    excludedPhones?: Set<string>;
 }): Promise<ResolvedDialTargets> {
     const empty: ResolvedDialTargets = { clients: [], numbers: [] };
-    const { tenantId, memberUid, fallbackPhone, eventTitle, caller, roleLabel, orgEnableWebCalls, now } = params;
+    const {
+        tenantId,
+        memberUid,
+        fallbackPhone,
+        eventTitle,
+        caller,
+        roleLabel,
+        orgEnableWebCalls,
+        now,
+        excludedPhones
+    } = params;
     if (!tenantId || (!memberUid && !fallbackPhone)) return empty;
 
     const [userDoc, memberDoc] = await Promise.all([
@@ -343,7 +374,13 @@ async function resolveMemberDialTargets(params: {
         (typeof memberData?.phoneNumber === "string" ? memberData.phoneNumber : "") ||
         (typeof userData?.phoneNumber === "string" ? userData.phoneNumber : "");
     const cleanPhone = normalizeE164Phone(rawPhone);
-    if (cleanPhone) {
+    const normalizedCaller = normalizeE164Phone(caller);
+
+    if (cleanPhone && normalizedCaller && cleanPhone === normalizedCaller) {
+        console.log(`Skipping ${roleLabel} phone dial to ${cleanPhone}: matches inbound caller.`);
+    } else if (cleanPhone && excludedPhones?.has(cleanPhone)) {
+        console.log(`Skipping ${roleLabel} phone dial to ${cleanPhone}: already tried earlier in call.`);
+    } else if (cleanPhone) {
         targets.numbers.push({
             phone: cleanPhone,
             screenUrl: getPublicUrl(
@@ -369,6 +406,45 @@ function hasAnyResolvedTargets(targets: ResolvedDialTargets): boolean {
     return targets.clients.length > 0 || targets.numbers.length > 0;
 }
 
+function dialResolvedTargetsWithWebFirst(params: {
+    response: twilio.twiml.VoiceResponse;
+    targets: ResolvedDialTargets;
+    tenantId: string;
+    eventId: string;
+    attempt: "primary" | "backup" | "fallback";
+    caller: string;
+    to: string;
+    ringTimeout: number;
+    forceStage?: "phone";
+}): "web" | "phone" {
+    const { response, targets, tenantId, eventId, attempt, caller, to, ringTimeout, forceStage } = params;
+    const shouldRingWebFirst = forceStage !== "phone" && targets.clients.length > 0 && targets.numbers.length > 0;
+
+    if (shouldRingWebFirst) {
+        const dial = response.dial({
+            timeout: Math.min(12, ringTimeout),
+            callerId: to || caller,
+            answerOnBridge: true,
+            action: buildDialStatusUrl({ tenantId, eventId, attempt, stage: "web", caller, to }),
+            method: "POST"
+        });
+        appendTargetsToDial(dial, { clients: targets.clients, numbers: [] });
+        return "web";
+    }
+
+    const effectiveTargets: ResolvedDialTargets =
+        forceStage === "phone" ? { clients: [], numbers: targets.numbers } : targets;
+    const dial = response.dial({
+        timeout: ringTimeout,
+        callerId: to || caller,
+        answerOnBridge: true,
+        action: buildDialStatusUrl({ tenantId, eventId, attempt, stage: "phone", caller, to }),
+        method: "POST"
+    });
+    appendTargetsToDial(dial, effectiveTargets);
+    return "phone";
+}
+
 async function applyOrgFallbackAction(params: {
     response: twilio.twiml.VoiceResponse;
     tenant: VoiceTenantRecord | null;
@@ -379,12 +455,26 @@ async function applyOrgFallbackAction(params: {
     to: string;
     ringTimeout: number;
     excludedUids: Set<string>;
+    excludedPhones?: Set<string>;
     callSid?: string | null;
 }): Promise<{ handled: boolean; routedTo: "member" | "forward" | "hangup" | "voicemail" }> {
-    const { response, tenant, tenantId, eventId, eventTitle, caller, to, ringTimeout, excludedUids, callSid } = params;
+    const {
+        response,
+        tenant,
+        tenantId,
+        eventId,
+        eventTitle,
+        caller,
+        to,
+        ringTimeout,
+        excludedUids,
+        excludedPhones,
+        callSid
+    } = params;
     const settings = tenant?.settings ?? {};
     const action = typeof settings.fallbackAction === "string" ? settings.fallbackAction : "voicemail";
     const orgEnableWebCalls = settings.enableWebCalls !== false;
+    const normalizedCaller = normalizeE164Phone(caller);
     const now = new Date();
 
     if (action === "hangup") {
@@ -410,18 +500,21 @@ async function applyOrgFallbackAction(params: {
                 caller,
                 roleLabel: "fallback",
                 orgEnableWebCalls,
-                now
+                now,
+                excludedPhones
             });
             if (hasAnyResolvedTargets(targets)) {
                 response.say("No scheduled hosts are available. Please hold while we try a team backup.");
-                const dial = response.dial({
-                    timeout: ringTimeout,
-                    callerId: to || caller,
-                    answerOnBridge: true,
-                    action: buildDialStatusUrl({ tenantId, eventId, attempt: "fallback", caller, to }),
-                    method: "POST"
+                const stage = dialResolvedTargetsWithWebFirst({
+                    response,
+                    targets,
+                    tenantId,
+                    eventId,
+                    attempt: "fallback",
+                    caller,
+                    to,
+                    ringTimeout
                 });
-                appendTargetsToDial(dial, targets);
                 void recordAuditLog({
                     category: "twilio",
                     action: "call.failover_member",
@@ -430,7 +523,15 @@ async function applyOrgFallbackAction(params: {
                     tenantId: tenantId || null,
                     targetId: callSid ?? null,
                     source: "twilio-webhook",
-                    metadata: { caller, to, eventId: eventId || null, fallbackUid }
+                    metadata: {
+                        caller,
+                        to,
+                        eventId: eventId || null,
+                        fallbackUid,
+                        stage,
+                        clients: targets.clients,
+                        numbers: targets.numbers.map((n) => n.phone)
+                    }
                 });
                 return { handled: true, routedTo: "member" };
             }
@@ -443,11 +544,19 @@ async function applyOrgFallbackAction(params: {
                 normalizeE164Phone(settings.fallbackPhone) ?? settings.fallbackPhone,
                 "fallbackPhone"
             );
+            if (normalizedCaller && cleanFallback === normalizedCaller) {
+                console.log(`Skipping org fallback forward to ${cleanFallback}: matches inbound caller.`);
+                return { handled: false, routedTo: "voicemail" };
+            }
+            if (excludedPhones?.has(cleanFallback)) {
+                console.log(`Skipping org fallback forward to ${cleanFallback}: already tried earlier in call.`);
+                return { handled: false, routedTo: "voicemail" };
+            }
             const dial = response.dial({
                 timeout: ringTimeout,
                 callerId: to || caller,
                 answerOnBridge: true,
-                action: buildDialStatusUrl({ tenantId, eventId, attempt: "fallback", caller, to }),
+                action: buildDialStatusUrl({ tenantId, eventId, attempt: "fallback", stage: "phone", caller, to }),
                 method: "POST"
             });
             const screenUrl = getPublicUrl(
@@ -531,12 +640,14 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
 
         // 2. Check for active on-duty event right now
         const now = new Date();
+        const tenantTimeZone =
+            typeof matchedTenant?.settings?.timezone === "string"
+                ? matchedTenant.settings.timezone
+                : "America/New_York";
         let activeEvent: ActiveEventRecord | null = null;
         if (matchedTenantId) {
             const eventsSnap = await db.collection("tenants").doc(matchedTenantId).collection("events").get();
-            const activeDoc = eventsSnap.docs.find(
-                (d: QueryDocumentSnapshot) => !d.data().isDeleted && isEventCurrentlyActive(d.data(), now)
-            );
+            const activeDoc = selectActiveEventDoc(eventsSnap.docs, now, tenantTimeZone);
             if (activeDoc) {
                 activeEvent = { id: activeDoc.id, ...activeDoc.data() } as ActiveEventRecord;
             }
@@ -553,6 +664,7 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
         const ringTimeout = Math.min(60, Math.max(10, Number(matchedTenant?.settings?.ringTimeoutSeconds ?? 20)));
         const orgEnableWebCalls = matchedTenant?.settings?.enableWebCalls !== false;
         const excludedUids = new Set<string>();
+        const excludedPhones = new Set<string>();
 
         let resolvedTargets: ResolvedDialTargets = { clients: [], numbers: [] };
         let initialAttemptRole: "primary" | "backup" = "primary";
@@ -561,6 +673,9 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
             const primaryUid = activeEvent.primaryUid || activeEvent.primaryHostUid;
             const primaryPhone = activeEvent.primaryPhone || activeEvent.primaryHostPhone;
             if (primaryUid) excludedUids.add(primaryUid);
+            const cleanPrimaryPhone = normalizeE164Phone(primaryPhone);
+            if (cleanPrimaryPhone) excludedPhones.add(cleanPrimaryPhone);
+
             resolvedTargets = await resolveMemberDialTargets({
                 tenantId: matchedTenantId,
                 memberUid: primaryUid,
@@ -577,6 +692,9 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
                 const backupUid = activeEvent.backupUid || activeEvent.backupHostUid;
                 const backupPhone = activeEvent.backupPhone || activeEvent.backupHostPhone;
                 if (backupUid) excludedUids.add(backupUid);
+                const cleanBackupPhone = normalizeE164Phone(backupPhone);
+                if (cleanBackupPhone) excludedPhones.add(cleanBackupPhone);
+
                 const backupTargets = await resolveMemberDialTargets({
                     tenantId: matchedTenantId,
                     memberUid: backupUid,
@@ -585,7 +703,8 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
                     caller: from,
                     roleLabel: "backup",
                     orgEnableWebCalls,
-                    now
+                    now,
+                    excludedPhones
                 });
                 if (hasAnyResolvedTargets(backupTargets)) {
                     resolvedTargets = backupTargets;
@@ -631,22 +750,20 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
         }
 
         const hasTargets = hasAnyResolvedTargets(resolvedTargets);
+        let initialOutcome: string = initialAttemptRole === "backup" ? "ringing-backup" : "ringing";
+        let initialStage: "web" | "phone" | null = null;
 
         if (hasTargets) {
-            const dial = response.dial({
-                timeout: ringTimeout,
-                callerId: to || from,
-                answerOnBridge: true,
-                action: buildDialStatusUrl({
-                    tenantId: matchedTenantId || "",
-                    eventId: activeEvent?.id || "",
-                    attempt: initialAttemptRole,
-                    caller: from,
-                    to
-                }),
-                method: "POST"
+            initialStage = dialResolvedTargetsWithWebFirst({
+                response,
+                targets: resolvedTargets,
+                tenantId: matchedTenantId || "",
+                eventId: activeEvent?.id || "",
+                attempt: initialAttemptRole,
+                caller: from,
+                to,
+                ringTimeout
             });
-            appendTargetsToDial(dial, resolvedTargets);
         } else {
             // No primary/backup/web targets available: evaluate organization fallback action
             const fallbackResult = await applyOrgFallbackAction({
@@ -659,15 +776,21 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
                 to,
                 ringTimeout,
                 excludedUids,
+                excludedPhones,
                 callSid: (req.body.CallSid as string) ?? null
             });
             if (!fallbackResult.handled) {
+                initialOutcome = "voicemail";
                 appendVoicemailTwiml(response, {
                     tenantId: matchedTenantId || "",
                     eventId: activeEvent?.id || "",
                     caller: from,
                     to
                 });
+            } else if (fallbackResult.routedTo === "hangup") {
+                initialOutcome = "no-answer";
+            } else if (fallbackResult.routedTo === "member" || fallbackResult.routedTo === "forward") {
+                initialOutcome = "ringing-fallback";
             }
         }
 
@@ -679,6 +802,8 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
                 from: from || null,
                 to: to || null,
                 status: req.body.CallStatus ?? "in-progress",
+                outcome: initialOutcome,
+                answered: false,
                 direction: "inbound",
                 tenantId: matchedTenantId || null,
                 eventId: activeEvent?.id || null,
@@ -697,6 +822,10 @@ app.post("/twilio/webhooks/voice", async (req: Request, res: Response) => {
                     to,
                     status: req.body.CallStatus ?? "in-progress",
                     hasTargets,
+                    initialAttemptRole,
+                    initialStage,
+                    clients: resolvedTargets.clients,
+                    numbers: resolvedTargets.numbers.map((n) => n.phone),
                     eventId: activeEvent?.id ?? null,
                     eventTitle: activeEvent?.title ?? null
                 }
@@ -765,8 +894,12 @@ app.post("/twilio/webhooks/voice/screen/confirm", (req: Request, res: Response) 
 app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Response) => {
     if (!requireValidTwilioRequest(req, res)) return;
 
-    const dialStatus = (req.body.DialCallStatus as string) || "";
+    const dialStatus = ((req.body.DialCallStatus as string) || "").trim().toLowerCase();
+    const dialBridgedRaw = typeof req.body.DialBridged === "string" ? req.body.DialBridged.trim().toLowerCase() : "";
+    const parentCallStatus = typeof req.body.CallStatus === "string" ? req.body.CallStatus.trim().toLowerCase() : "";
+    const callSid = typeof req.body.CallSid === "string" ? req.body.CallSid.trim() : null;
     const attempt = (req.query.attempt as string) || "primary";
+    const stage = (req.query.stage as string) || "phone";
     const tenantId = (req.query.tenantId as string) || "";
     const eventId = (req.query.eventId as string) || "";
     const caller = (req.query.caller as string) || (req.body.From as string) || "";
@@ -774,21 +907,67 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
 
     const response = new twilio.twiml.VoiceResponse();
 
-    // If call was connected and completed, hang up cleanly
-    if (dialStatus === "completed") {
+    // Twilio sets DialCallStatus="completed" even when a screened leg (e.g. carrier voicemail)
+    // answers the screening prompt and hangs up without pressing 1, in which case DialBridged="false".
+    const isCallAnsweredAndBridged = dialStatus === "completed" && dialBridgedRaw !== "false";
+
+    if (isCallAnsweredAndBridged) {
+        void updateCallTwilioEvent(callSid, {
+            outcome: "answered",
+            answered: true,
+            answeredAttempt: attempt,
+            dialStatus,
+            dialBridged: dialBridgedRaw || "true",
+            status: "completed"
+        });
         void recordAuditLog({
             category: "twilio",
             action: "call.dial_completed",
             summary: `Call answered (${attempt} host): ${caller || "Unknown"} → ${to || "Unknown"}`,
             tenantId: tenantId || null,
-            targetId: (req.body.CallSid as string) ?? null,
+            targetId: callSid,
             source: "twilio-webhook",
-            metadata: { dialStatus, attempt, caller, to, eventId: eventId || null }
+            metadata: { dialStatus, dialBridged: dialBridgedRaw || null, attempt, caller, to, eventId: eventId || null }
         });
         response.hangup();
         res.type("text/xml").send(response.toString());
         return;
     }
+
+    // If the caller already hung up while ringing, do not ring backup/fallback hosts for a dead call
+    if (dialStatus === "canceled" || parentCallStatus === "canceled" || parentCallStatus === "completed") {
+        void updateCallTwilioEvent(callSid, {
+            outcome: "canceled",
+            answered: false,
+            dialStatus: dialStatus || "canceled",
+            dialBridged: dialBridgedRaw || "false",
+            status: "canceled"
+        });
+        void recordAuditLog({
+            category: "twilio",
+            action: "call.caller_canceled",
+            summary: `Caller hung up before ${attempt} host answered: ${caller || "Unknown"} → ${to || "Unknown"}`,
+            severity: "warning",
+            tenantId: tenantId || null,
+            targetId: callSid,
+            source: "twilio-webhook",
+            metadata: {
+                dialStatus,
+                dialBridged: dialBridgedRaw || null,
+                parentCallStatus,
+                attempt,
+                caller,
+                to,
+                eventId: eventId || null
+            }
+        });
+        response.hangup();
+        res.type("text/xml").send(response.toString());
+        return;
+    }
+
+    const missReason =
+        dialStatus === "completed" && dialBridgedRaw === "false" ? "not-accepted" : dialStatus || "no-answer";
 
     const tenantDoc = tenantId ? await db.collection("tenants").doc(tenantId).get() : null;
     const tenantData = tenantDoc?.exists ? (tenantDoc.data() as VoiceTenantRecord) : null;
@@ -797,6 +976,7 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
 
     let eventTitle = "PartyLine Rental";
     const excludedUids = new Set<string>();
+    const excludedPhones = new Set<string>();
     let eventData: Record<string, unknown> | null = null;
 
     if (tenantId && eventId) {
@@ -807,8 +987,82 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
         }
         const pUid = (eventData?.primaryUid || eventData?.primaryHostUid) as string | undefined;
         const bUid = (eventData?.backupUid || eventData?.backupHostUid) as string | undefined;
+        const pPhone = normalizeE164Phone(eventData?.primaryPhone || eventData?.primaryHostPhone);
+        const bPhone = normalizeE164Phone(eventData?.backupPhone || eventData?.backupHostPhone);
         if (pUid) excludedUids.add(pUid);
         if (bUid) excludedUids.add(bUid);
+        if (pPhone) excludedPhones.add(pPhone);
+        if (bPhone) excludedPhones.add(bPhone);
+    }
+
+    // 0. If the WebRTC ring timed out or was declined, try the same host's cell phone before rolling over
+    if (stage === "web" && tenantId) {
+        try {
+            let memberUid: string | undefined;
+            let fallbackPhone: string | undefined;
+            let roleLabel: "primary" | "backup" | "fallback" = "primary";
+
+            if (attempt === "primary" && eventData) {
+                memberUid = (eventData.primaryUid || eventData.primaryHostUid) as string | undefined;
+                fallbackPhone = (eventData.primaryPhone || eventData.primaryHostPhone) as string | undefined;
+                roleLabel = "primary";
+            } else if (attempt === "backup" && eventData) {
+                memberUid = (eventData.backupUid || eventData.backupHostUid) as string | undefined;
+                fallbackPhone = (eventData.backupPhone || eventData.backupHostPhone) as string | undefined;
+                roleLabel = "backup";
+            } else if (attempt === "fallback" && typeof tenantData?.settings?.fallbackMemberUid === "string") {
+                memberUid = tenantData.settings.fallbackMemberUid.trim();
+                roleLabel = "fallback";
+            }
+
+            const phoneTargets = await resolveMemberDialTargets({
+                tenantId,
+                memberUid,
+                fallbackPhone,
+                eventTitle,
+                caller,
+                roleLabel,
+                orgEnableWebCalls,
+                now: new Date()
+            });
+
+            if (phoneTargets.numbers.length > 0) {
+                dialResolvedTargetsWithWebFirst({
+                    response,
+                    targets: phoneTargets,
+                    tenantId,
+                    eventId,
+                    attempt: roleLabel,
+                    caller,
+                    to,
+                    ringTimeout,
+                    forceStage: "phone"
+                });
+                void recordAuditLog({
+                    category: "twilio",
+                    action: "call.failover_phone",
+                    summary: `${roleLabel} host missed on web (${missReason}); dialing phone ${phoneTargets.numbers.map((n) => n.phone).join(", ")}`,
+                    severity: "warning",
+                    tenantId: tenantId || null,
+                    targetId: callSid,
+                    source: "twilio-webhook",
+                    metadata: {
+                        dialStatus,
+                        dialBridged: dialBridgedRaw || null,
+                        missReason,
+                        attempt: roleLabel,
+                        caller,
+                        to,
+                        eventId: eventId || null,
+                        numbers: phoneTargets.numbers.map((n) => n.phone)
+                    }
+                });
+                res.type("text/xml").send(response.toString());
+                return;
+            }
+        } catch (err) {
+            console.warn("Failed dialing phone fallback after web attempt:", err);
+        }
     }
 
     // 1. If primary attempt failed on an event, try backup host first
@@ -831,23 +1085,41 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
                 response.say(
                     "The primary host is unavailable. Please hold while we connect you to our backup host on duty."
                 );
-                const backupDial = response.dial({
-                    timeout: ringTimeout,
-                    callerId: to || caller,
-                    answerOnBridge: true,
-                    action: buildDialStatusUrl({ tenantId, eventId, attempt: "backup", caller, to }),
-                    method: "POST"
+                const backupStage = dialResolvedTargetsWithWebFirst({
+                    response,
+                    targets: backupTargets,
+                    tenantId,
+                    eventId,
+                    attempt: "backup",
+                    caller,
+                    to,
+                    ringTimeout
                 });
-                appendTargetsToDial(backupDial, backupTargets);
+                void updateCallTwilioEvent(callSid, {
+                    outcome: "ringing-backup",
+                    answered: false,
+                    primaryMissReason: missReason
+                });
                 void recordAuditLog({
                     category: "twilio",
                     action: "call.failover_backup",
-                    summary: `Primary host missed (${dialStatus}); rolling over to backup host`,
+                    summary: `Primary host missed (${missReason}); rolling over to backup host`,
                     severity: "warning",
                     tenantId: tenantId || null,
-                    targetId: (req.body.CallSid as string) ?? null,
+                    targetId: callSid,
                     source: "twilio-webhook",
-                    metadata: { dialStatus, caller, to, eventId, backupUid: backupUid ?? null }
+                    metadata: {
+                        dialStatus,
+                        dialBridged: dialBridgedRaw || null,
+                        missReason,
+                        caller,
+                        to,
+                        eventId,
+                        backupUid: backupUid ?? null,
+                        stage: backupStage,
+                        clients: backupTargets.clients,
+                        numbers: backupTargets.numbers.map((n) => n.phone)
+                    }
                 });
                 res.type("text/xml").send(response.toString());
                 return;
@@ -870,9 +1142,15 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
             to,
             ringTimeout,
             excludedUids,
-            callSid: (req.body.CallSid as string) ?? null
+            excludedPhones,
+            callSid
         });
         if (fallbackResult.handled) {
+            void updateCallTwilioEvent(callSid, {
+                outcome: fallbackResult.routedTo === "hangup" ? "no-answer" : "ringing-fallback",
+                answered: false,
+                ...(fallbackResult.routedTo === "hangup" ? { status: "no-answer" } : {})
+            });
             res.type("text/xml").send(fallbackResponse.toString());
             return;
         }
@@ -888,15 +1166,28 @@ app.post("/twilio/webhooks/voice/dial-status", async (req: Request, res: Respons
             "Thank you for calling. No team members are currently available to take your call. Please leave your name, phone number, and a detailed message after the tone."
     });
 
+    void updateCallTwilioEvent(callSid, {
+        outcome: "voicemail",
+        answered: false,
+        status: "no-answer"
+    });
     void recordAuditLog({
         category: "twilio",
         action: "call.routed_to_voicemail",
-        summary: `Call routed to voicemail (${dialStatus || "no-answer"}): ${caller || "Unknown"}`,
+        summary: `Call routed to voicemail (${missReason}): ${caller || "Unknown"}`,
         severity: "warning",
         tenantId: tenantId || null,
-        targetId: (req.body.CallSid as string) ?? null,
+        targetId: callSid,
         source: "twilio-webhook",
-        metadata: { dialStatus, attempt, caller, to, eventId: eventId || null }
+        metadata: {
+            dialStatus,
+            dialBridged: dialBridgedRaw || null,
+            missReason,
+            attempt,
+            caller,
+            to,
+            eventId: eventId || null
+        }
     });
 
     res.type("text/xml").send(response.toString());
@@ -1012,6 +1303,11 @@ app.post("/twilio/webhooks/voice/recording-status", async (req: Request, res: Re
             await db.collection("recordings").doc(recordingSid).set(storageUpdates, { merge: true });
 
             if (type === "voicemail") {
+                void updateCallTwilioEvent(callSid, {
+                    outcome: "voicemail",
+                    answered: false,
+                    status: "no-answer"
+                });
                 await notifyHostOfVoicemail({
                     recordingSid,
                     tenantId,
@@ -1329,6 +1625,91 @@ app.post("/twilio/webhooks/voice/outbound", async (req: Request, res: Response) 
     }
 });
 
+// Voice Call Status Callback: Handles Twilio CallStatus updates without falling through to App Check middleware
+app.post("/twilio/webhooks/voice/status", async (req: Request, res: Response) => {
+    if (!requireValidTwilioRequest(req, res)) {
+        return;
+    }
+
+    const from = String(req.body.From || req.body.Caller || "").trim();
+    const to = String(req.body.To || req.body.Called || "").trim();
+
+    if (
+        await maybeRouteWebhookToDev(req, res, {
+            mode: "http-proxy",
+            from,
+            to
+        })
+    ) {
+        return;
+    }
+
+    try {
+        const callSid = typeof req.body.CallSid === "string" ? req.body.CallSid.trim() : "";
+        const callStatus = typeof req.body.CallStatus === "string" ? req.body.CallStatus.trim().toLowerCase() : "";
+        const rawDuration = req.body.CallDuration ?? req.body.Duration;
+        const parsedDuration = rawDuration !== undefined && rawDuration !== "" ? Number(rawDuration) : null;
+        const callDuration = parsedDuration !== null && Number.isFinite(parsedDuration) ? parsedDuration : null;
+
+        if (callSid) {
+            const snap = await db.collection("twilio_events").where("sid", "==", callSid).limit(5).get();
+            for (const docSnap of snap.docs) {
+                const existing = docSnap.data();
+                if (existing.type !== "call") continue;
+
+                const updates: Record<string, unknown> = {
+                    twilioCallStatus: callStatus || null,
+                    updatedAt: new Date()
+                };
+                if (callDuration !== null) {
+                    updates.duration = callDuration;
+                }
+
+                // Preserve missed/voicemail/canceled outcomes even when Twilio marks the parent call "completed"
+                const isTerminalMiss =
+                    existing.answered === false &&
+                    (existing.outcome === "voicemail" ||
+                        existing.outcome === "no-answer" ||
+                        existing.outcome === "canceled");
+
+                if (!isTerminalMiss && callStatus) {
+                    if (
+                        callStatus === "no-answer" ||
+                        callStatus === "busy" ||
+                        callStatus === "failed" ||
+                        callStatus === "canceled"
+                    ) {
+                        updates.status = callStatus;
+                        updates.answered = false;
+                        updates.outcome = callStatus;
+                    } else if (callStatus === "completed") {
+                        if (existing.answered === true || existing.direction !== "inbound") {
+                            updates.status = "completed";
+                        } else if (
+                            existing.outcome === "ringing" ||
+                            existing.outcome === "ringing-backup" ||
+                            existing.outcome === "ringing-fallback"
+                        ) {
+                            updates.status = "no-answer";
+                            updates.answered = false;
+                            updates.outcome = "no-answer";
+                        }
+                    } else {
+                        updates.status = callStatus;
+                    }
+                }
+
+                await docSnap.ref.set(updates, { merge: true });
+            }
+        }
+
+        res.status(200).type("text/plain").send("OK");
+    } catch (error) {
+        console.error("Voice status callback error:", error);
+        res.status(500).type("text/plain").send("Error");
+    }
+});
+
 function normalizeE164Phone(phone: unknown): string | null {
     if (typeof phone !== "string") return null;
     const trimmed = phone.trim();
@@ -1578,6 +1959,11 @@ app.post("/twilio/webhooks/sms", async (req: Request, res: Response) => {
     }
 
     res.type("text/xml").send(response.toString());
+});
+
+// Prevent any unmatched /twilio/webhooks/* path from falling through to Firebase App Check / Auth middleware
+app.use("/twilio/webhooks", (_req: Request, res: Response) => {
+    res.status(404).json({ error: "Twilio webhook endpoint not found." });
 });
 
 app.get("/firebase/health", publicRateLimit, async (_req: Request, res: Response) => {

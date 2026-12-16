@@ -422,6 +422,9 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                     incomingCallRef.current = incomingCall;
                     callRef.current = incomingCall;
 
+                    const isCurrentCall = () =>
+                        incomingCallRef.current === incomingCall || callRef.current === incomingCall;
+
                     const fromNumber = incomingCall.parameters?.From || "Unknown Caller";
                     const toNumber = incomingCall.parameters?.To || tokenData.tenantPhoneNumber;
                     const matchedContact = contactsRef.current.find((c) => phonesMatch(c.phoneNumber, fromNumber));
@@ -445,33 +448,51 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                     }
 
                     incomingCall.on("accept", () => {
+                        if (!isCurrentCall()) return;
                         stopRingtone();
                         void closeIncomingCallNotification();
+                        if (incomingCallRef.current === incomingCall) {
+                            incomingCallRef.current = null;
+                        }
                         setCallStatus("connected");
                         startTimer();
                     });
 
                     incomingCall.on("disconnect", () => {
+                        if (!isCurrentCall()) return;
                         stopRingtone();
                         void closeIncomingCallNotification();
                         setCallStatus("disconnected");
                         stopTimer();
                         stopLocalAudio();
-                        incomingCallRef.current = null;
-                        callRef.current = null;
+                        if (incomingCallRef.current === incomingCall) incomingCallRef.current = null;
+                        if (callRef.current === incomingCall) callRef.current = null;
                     });
 
                     incomingCall.on("cancel", () => {
+                        if (!isCurrentCall()) return;
                         stopRingtone();
                         void closeIncomingCallNotification();
                         setCallStatus("disconnected");
                         stopTimer();
                         stopLocalAudio();
-                        incomingCallRef.current = null;
-                        callRef.current = null;
+                        if (incomingCallRef.current === incomingCall) incomingCallRef.current = null;
+                        if (callRef.current === incomingCall) callRef.current = null;
+                    });
+
+                    incomingCall.on("reject", () => {
+                        if (!isCurrentCall()) return;
+                        stopRingtone();
+                        void closeIncomingCallNotification();
+                        setCallStatus("disconnected");
+                        stopTimer();
+                        stopLocalAudio();
+                        if (incomingCallRef.current === incomingCall) incomingCallRef.current = null;
+                        if (callRef.current === incomingCall) callRef.current = null;
                     });
 
                     incomingCall.on("error", (err: TwilioError.TwilioError) => {
+                        if (!isCurrentCall()) return;
                         console.error("Incoming call error:", err);
                         stopRingtone();
                         void closeIncomingCallNotification();
@@ -479,9 +500,22 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
                         setCallStatus("error");
                         stopTimer();
                         stopLocalAudio();
-                        incomingCallRef.current = null;
-                        callRef.current = null;
+                        if (incomingCallRef.current === incomingCall) incomingCallRef.current = null;
+                        if (callRef.current === incomingCall) callRef.current = null;
                     });
+                });
+
+                device.on("tokenWillExpire", () => {
+                    if (isCancelled || !user || !currentTenant) return;
+                    void fetchTwilioVoiceToken(user, currentTenant.id)
+                        .then((fresh) => {
+                            if (!isCancelled) {
+                                device.updateToken(fresh.token);
+                            }
+                        })
+                        .catch((err) => {
+                            console.warn("Could not refresh expiring Twilio Voice token:", err);
+                        });
                 });
 
                 device.on("error", (error: TwilioError.TwilioError) => {
@@ -510,29 +544,26 @@ export function WebRTCCallProvider({ children }: { children: React.ReactNode }) 
 
     // Accept an incoming call
     const acceptIncomingCall = useCallback(async () => {
-        if (!incomingCallRef.current) return;
+        const call = incomingCallRef.current;
         stopRingtone();
         void closeIncomingCallNotification();
+        if (!call || call.status() === "closed") {
+            incomingCallRef.current = null;
+            setErrorMessage("This incoming call already ended or was answered elsewhere.");
+            setCallStatus("error");
+            return;
+        }
         try {
-            // Request microphone on the accept button gesture
-            if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
-                try {
-                    const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                    streamRef.current = micStream;
-                } catch (micErr) {
-                    console.warn("Mic access issue on accept:", micErr);
-                }
-            }
-
-            incomingCallRef.current.accept();
-            setCallStatus("connected");
-            startTimer();
+            setCallStatus("connecting");
+            // Let Twilio Voice SDK acquire the microphone directly on the click gesture
+            // without opening a competing MediaStream or introducing an async race window.
+            call.accept();
         } catch (err) {
             console.error("Failed to accept incoming call:", err);
             setErrorMessage(err instanceof Error ? err.message : "Failed to accept call.");
             setCallStatus("error");
         }
-    }, [startTimer, stopRingtone]);
+    }, [stopRingtone]);
 
     // Reject an incoming call
     const rejectIncomingCall = useCallback(() => {

@@ -4,3 +4,4 @@ build
 public
 backend/node_modules
 backend/dist
+.github/modernize

@@ -4,7 +4,7 @@ This is the Express API for the PartyLine Phone System. It is packaged as a Clou
 
 ## Local development
 
-```powershell
+```bash
 npm install
 npm run dev
 ```
@@ -36,7 +36,7 @@ Sending an SMS reply from the webhook or from the backend will require US A2P 10
 
 The backend does not globally trust forwarded client IP headers. This keeps IP-based rate limiting effective; `PUBLIC_BASE_URL` is used for Twilio signature URL construction instead of trusting proxy headers.
 
-Do not commit `.env` or place any Twilio secret in `deploy.ps1`. For Cloud Run, provide the four `TWILIO_*` values through Secret Manager-backed environment variables instead of storing them in source control or passing them as command-line arguments.
+Do not commit `.env` or place any Twilio secret in `deploy.mjs` or `deploy.ps1`. For Cloud Run, provide the `TWILIO_*` values through Secret Manager-backed environment variables instead of storing them in source control or passing them as command-line arguments.
 
 ## Firebase connection endpoints
 
@@ -53,7 +53,7 @@ The admin debug routes require the Firebase ID token to include the boolean cust
 
 Inbound Twilio webhooks record received SMS and call metadata in `twilio_events`. Admins can query the latest item with `GET /admin/twilio/events/latest?type=sms` or `type=call`. The Firestore query may require the composite index in `firestore.indexes.json` when deployed.
 
-Tenant membership is stored at `tenants/{tenantId}/members/{uid}`. Admin users can list, create, read, update, change roles, and delete tenant users through `/admin/tenants/{tenantId}/users`. Supported roles are `owner`, `admin`, `member`, and `viewer`. The temporary `POST /admin/bootstrap/promote` route is available for Postman but requires the `X-Bootstrap-Admin-Secret` header to match `BOOTSTRAP_ADMIN_SECRET`; remove or disable this route after the first administrator is established.
+Tenant membership is stored at `tenants/{tenantId}/members/{uid}`. Admin users can list, create, read, update, change roles, and delete tenant users through `/admin/tenants/{tenantId}/users`. Supported roles are `owner`, `admin`, `member`, and `viewer`.
 
 The protected router also applies an in-memory Express rate limit of 120 requests per authenticated user per minute. Public Firebase diagnostics are limited to 60 requests per IP per minute, while the liveness endpoint remains unrestricted for Cloud Run health checks. Use the exported `writeRateLimit` middleware for mutation routes; it allows 30 requests per authenticated user per minute.
 
@@ -70,16 +70,18 @@ Prerequisites:
 - Billing enabled for the Google Cloud project
 - Cloud Run, Cloud Build, and Artifact Registry APIs enabled
 
-From this directory:
+From this directory (works on macOS, Linux, and Windows):
 
-```powershell
+```bash
 npm run deploy
 ```
 
-The script defaults to the existing Firebase project, `partyline-phone-system`, and the `party-line-api` service. Override the project or service with parameters or environment variables:
+The cross-platform deployment script (`deploy.mjs`) defaults to the existing Firebase project, `partyline-phone-system`, and the `partyline-api` service. Override the project or service with CLI flags or environment variables:
 
-```powershell
-.\deploy.ps1 -Project my-project -Service my-api
+```bash
+node ./deploy.mjs --project my-project --service my-api
 ```
+
+On Windows PowerShell, `.\deploy.ps1 -Project my-project -Service my-api` is also available.
 
 The Cloud Run service account must have access to the Firebase resources it uses. Grant only the roles required by the API, such as ` roles/datastore.user` for Firestore access. Do not deploy a service-account key file; Firebase Admin uses Cloud Run Application Default Credentials.

@@ -164,6 +164,40 @@ async function resolveSmsEventMetaBySids(tenantId: string, sids: string[]): Prom
     return out;
 }
 
+type CallEventMeta = {
+    answered?: boolean;
+    outcome?: string;
+    status?: string;
+};
+
+async function resolveCallEventMetaBySids(tenantId: string, sids: string[]): Promise<Map<string, CallEventMeta>> {
+    const out = new Map<string, CallEventMeta>();
+    const uniqueSids = [...new Set(sids.filter(Boolean))];
+    if (uniqueSids.length === 0) return out;
+
+    const CHUNK = 30;
+    const queries: Array<Promise<FirebaseFirestore.QuerySnapshot>> = [];
+    for (let i = 0; i < uniqueSids.length; i += CHUNK) {
+        const slice = uniqueSids.slice(i, i + CHUNK);
+        queries.push(db.collection("twilio_events").where("sid", "in", slice).get());
+    }
+
+    const snapshots = await Promise.all(queries);
+    for (const snap of snapshots) {
+        for (const docSnap of snap.docs) {
+            const d = docSnap.data();
+            if (d.tenantId !== tenantId || d.type !== "call" || typeof d.sid !== "string" || !d.sid) continue;
+            out.set(d.sid, {
+                answered: typeof d.answered === "boolean" ? d.answered : undefined,
+                outcome: typeof d.outcome === "string" ? d.outcome : undefined,
+                status: typeof d.status === "string" ? d.status : undefined
+            });
+        }
+    }
+
+    return out;
+}
+
 async function loadTenantNumbers(
     tenantId: string,
     cachedTenantData?: Record<string, unknown>
@@ -241,33 +275,47 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
             });
         }
 
+        const inboundParentSids = new Set<string>();
+        const allTwilioCalls: Array<Awaited<ReturnType<typeof client.calls.list>>[number]> = [];
+
         for (const phoneNumber of tenant.numbers) {
             const [toNumber, fromNumber] = await Promise.all([
                 client.calls.list({ to: phoneNumber, limit }),
                 client.calls.list({ from: phoneNumber, limit })
             ]);
 
-            for (const call of [...toNumber, ...fromNumber]) {
-                const duration = call.duration === null ? null : Number.parseInt(call.duration, 10);
-                const recording = recordingsByCallSid.get(call.sid);
-                callsBySid.set(call.sid, {
-                    sid: call.sid,
-                    from: call.from,
-                    to: call.to,
-                    status: call.status,
-                    direction: call.direction,
-                    duration: duration !== null && Number.isFinite(duration) ? duration : null,
-                    createdAt: call.dateCreated?.toISOString() ?? null,
-                    startedAt: call.startTime?.toISOString() ?? null,
-                    recordingSid: recording?.recordingSid || null,
-                    recordingUrl: recording?.url || null,
-                    recordingDuration: recording?.duration || null,
-                    transcriptionText: recording?.transcriptionText || null,
-                    isVoicemail: recording?.type === "voicemail",
-                    callerName: recording?.callerName || null,
-                    eventId: recording?.eventId || null
-                });
+            for (const call of toNumber) {
+                if (call.direction.startsWith("inbound")) {
+                    inboundParentSids.add(call.sid);
+                }
             }
+            allTwilioCalls.push(...toNumber, ...fromNumber);
+        }
+
+        for (const call of allTwilioCalls) {
+            // Skip internal host-forwarding child legs created by <Dial> on an inbound call
+            if (call.direction === "outbound-dial" && call.parentCallSid && inboundParentSids.has(call.parentCallSid)) {
+                continue;
+            }
+            const duration = call.duration === null ? null : Number.parseInt(call.duration, 10);
+            const recording = recordingsByCallSid.get(call.sid);
+            callsBySid.set(call.sid, {
+                sid: call.sid,
+                from: call.from,
+                to: call.to,
+                status: call.status,
+                direction: call.direction,
+                duration: duration !== null && Number.isFinite(duration) ? duration : null,
+                createdAt: call.dateCreated?.toISOString() ?? null,
+                startedAt: call.startTime?.toISOString() ?? null,
+                recordingSid: recording?.recordingSid || null,
+                recordingUrl: recording?.url || null,
+                recordingDuration: recording?.duration || null,
+                transcriptionText: recording?.transcriptionText || null,
+                isVoicemail: recording?.type === "voicemail",
+                callerName: recording?.callerName || null,
+                eventId: recording?.eventId || null
+            });
         }
 
         // Add any voicemails from Firestore not present in direct Twilio calls list
@@ -285,7 +333,7 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
                     sid: sidKey,
                     from: (data.from as string) || "Unknown",
                     to: (data.to as string) || "",
-                    status: "completed",
+                    status: data.type === "voicemail" ? "voicemail" : "completed",
                     direction: "inbound",
                     duration: Number(data.duration) || 0,
                     createdAt,
@@ -298,6 +346,25 @@ router.get("/calls", requireTenantMember, async (req: Request, res: Response) =>
                     callerName: typeof data.callerName === "string" ? data.callerName : null,
                     eventId: typeof data.eventId === "string" && data.eventId ? data.eventId : null
                 });
+            }
+        }
+
+        const callMetaBySid = await resolveCallEventMetaBySids(tenantId, [...callsBySid.keys()]);
+        for (const item of callsBySid.values()) {
+            if (!item.direction.startsWith("inbound")) continue;
+            const meta = callMetaBySid.get(item.sid);
+            if (meta?.answered === true) continue;
+
+            if (item.isVoicemail || meta?.outcome === "voicemail") {
+                item.status = "voicemail";
+            } else if (
+                meta?.answered === false &&
+                (meta.outcome === "no-answer" ||
+                    meta.outcome === "canceled" ||
+                    meta.outcome === "not-accepted" ||
+                    item.status === "completed")
+            ) {
+                item.status = meta.outcome === "canceled" ? "canceled" : "no-answer";
             }
         }
 

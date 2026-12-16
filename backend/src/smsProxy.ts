@@ -1,7 +1,6 @@
-import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import type { UserRecord } from "firebase-admin/auth";
 import { auth, db } from "./firebase.js";
-import { isEventCurrentlyActive } from "./routes/events.js";
+import { selectActiveEventDoc } from "./routes/events.js";
 import { getPhoneNumbers, getTwilioClient } from "./twilio.js";
 import { normalizePhoneNumber } from "./utils/phone.js";
 import { recordAuditLog } from "./auditLog.js";
@@ -728,10 +727,15 @@ export async function resolveSavedContactName(tenantId: string, phone: string): 
 
 export async function resolveActiveEventAndHost(tenantId: string): Promise<ResolvedActiveEvent | null> {
     const now = new Date();
-    const eventsSnap = await db.collection("tenants").doc(tenantId).collection("events").get();
-    const activeDoc = eventsSnap.docs.find(
-        (d: QueryDocumentSnapshot) => !d.data().isDeleted && isEventCurrentlyActive(d.data(), now)
-    );
+    const [tenantDoc, eventsSnap] = await Promise.all([
+        db.collection("tenants").doc(tenantId).get(),
+        db.collection("tenants").doc(tenantId).collection("events").get()
+    ]);
+    const timeZone =
+        typeof tenantDoc.data()?.settings?.timezone === "string"
+            ? (tenantDoc.data()!.settings.timezone as string)
+            : "America/New_York";
+    const activeDoc = selectActiveEventDoc(eventsSnap.docs, now, timeZone);
     if (!activeDoc) return null;
 
     const data = activeDoc.data();

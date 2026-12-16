@@ -1,0 +1,5 @@
+# Enforce LF line endings across macOS, Linux, and Windows to match ESLint and Prettier configs
+* text=auto eol=lf
+
+*.png binary
+*.ico binary

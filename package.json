@@ -33,11 +33,15 @@
         "vite": "^8.4.1"
     },
     "scripts": {
+        "install:all": "npm install && npm --prefix backend install",
         "dev": "react-router dev",
+        "dev:backend": "npm --prefix backend run dev",
         "build": "react-router build",
+        "build:all": "npm run build && npm --prefix backend run build",
         "serve": "firebase emulators:start --only hosting",
         "typecheck": "react-router typegen && tsc",
         "check": "prettier --check .",
+        "check:all": "npm run lint && npm run check && npm --prefix backend run lint && npm --prefix backend run check",
         "format": "prettier --write .",
         "lint": "eslint . --max-warnings=0",
         "update": "npm-check-updates --target semver --upgrade",

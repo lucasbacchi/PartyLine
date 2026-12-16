@@ -318,7 +318,12 @@ export default function CallHistoryPage() {
 
             const isMissed =
                 call.direction.startsWith("inbound") &&
-                (call.status === "no-answer" || call.status === "busy" || call.status === "failed");
+                (call.status === "no-answer" ||
+                    call.status === "busy" ||
+                    call.status === "failed" ||
+                    call.status === "canceled" ||
+                    call.status === "voicemail" ||
+                    call.status === "not-accepted");
             const hasRecording = Boolean(call.recordingSid || call.recordingUrl);
 
             const existing = map.get(externalPhone);

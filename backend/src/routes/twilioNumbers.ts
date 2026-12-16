@@ -87,11 +87,13 @@ router.post("/provision-number", writeRateLimit, async (req: Request, res: Respo
         const client = getTwilioClient();
         const baseUrl = process.env.PUBLIC_BASE_URL?.trim();
         const voiceUrl = baseUrl ? `${baseUrl.replace(/\/+$/, "")}/twilio/webhooks/voice` : undefined;
+        const statusCallback = baseUrl ? `${baseUrl.replace(/\/+$/, "")}/twilio/webhooks/voice/status` : undefined;
         const smsUrl = baseUrl ? `${baseUrl.replace(/\/+$/, "")}/twilio/webhooks/sms` : undefined;
 
         const purchased = await client.incomingPhoneNumbers.create({
             phoneNumber: cleanNumber,
             voiceUrl,
+            statusCallback,
             smsUrl,
             friendlyName: cleanLabel
         });

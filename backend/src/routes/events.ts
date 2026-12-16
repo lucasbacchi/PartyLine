@@ -18,7 +18,78 @@ function parseDate(value: unknown, fieldName: string): Date {
     return d;
 }
 
-export function isEventCurrentlyActive(data: Record<string, unknown>, now: Date = new Date()): boolean {
+const WEEKDAY_MAP: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6
+};
+
+function getZonedClockParts(
+    date: Date,
+    timeZone?: string
+): { year: number; month: number; day: number; dayOfWeek: number; minutesOfDay: number } {
+    if (timeZone) {
+        try {
+            const parts = new Intl.DateTimeFormat("en-US", {
+                timeZone,
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+                weekday: "short",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false
+            }).formatToParts(date);
+            const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+            const hourRaw = Number(get("hour"));
+            const hour = hourRaw === 24 ? 0 : hourRaw;
+            const minute = Number(get("minute"));
+            const dayOfWeek = WEEKDAY_MAP[get("weekday")] ?? date.getDay();
+            return {
+                year: Number(get("year")),
+                month: Number(get("month")),
+                day: Number(get("day")),
+                dayOfWeek,
+                minutesOfDay: hour * 60 + minute
+            };
+        } catch {
+            // Fall back to server local timezone if configured timezone is invalid
+        }
+    }
+
+    return {
+        year: date.getFullYear(),
+        month: date.getMonth() + 1,
+        day: date.getDate(),
+        dayOfWeek: date.getDay(),
+        minutesOfDay: date.getHours() * 60 + date.getMinutes()
+    };
+}
+
+function toTimestampMs(value: unknown): number {
+    if (!value) return 0;
+    if (value instanceof Date) return value.getTime();
+    if (
+        typeof value === "object" &&
+        value !== null &&
+        "toDate" in value &&
+        typeof (value as { toDate: () => Date }).toDate === "function"
+    ) {
+        return (value as { toDate: () => Date }).toDate().getTime();
+    }
+    const parsed = new Date(value as string | number).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function isEventCurrentlyActive(
+    data: Record<string, unknown>,
+    now: Date = new Date(),
+    timeZone?: string
+): boolean {
     const startDate =
         data.start && typeof (data.start as { toDate?: () => Date }).toDate === "function"
             ? (data.start as { toDate: () => Date }).toDate()
@@ -28,10 +99,18 @@ export function isEventCurrentlyActive(data: Record<string, unknown>, now: Date 
             ? (data.end as { toDate: () => Date }).toDate()
             : new Date(data.end as string | number);
 
+    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+        return false;
+    }
+
     const recurrence = (data.recurrence as string) || "none";
     if (recurrence === "none") {
         return now >= startDate && now <= endDate;
     }
+
+    const nowClock = getZonedClockParts(now, timeZone);
+    const startClock = getZonedClockParts(startDate, timeZone);
+    const endClock = getZonedClockParts(endDate, timeZone);
 
     const recEnd =
         data.recurrenceEndDate && typeof (data.recurrenceEndDate as { toDate?: () => Date }).toDate === "function"
@@ -40,33 +119,52 @@ export function isEventCurrentlyActive(data: Record<string, unknown>, now: Date 
               ? new Date(data.recurrenceEndDate as string | number)
               : null;
 
-    if (recEnd) {
-        const endOfDay = new Date(recEnd);
-        endOfDay.setHours(23, 59, 59, 999);
-        if (now > endOfDay) return false;
+    if (recEnd && !Number.isNaN(recEnd.getTime())) {
+        const recEndClock = getZonedClockParts(recEnd, timeZone);
+        const nowKey = nowClock.year * 10000 + nowClock.month * 100 + nowClock.day;
+        const recEndKey = recEndClock.year * 10000 + recEndClock.month * 100 + recEndClock.day;
+        if (nowKey > recEndKey) return false;
     }
 
-    const startDay = new Date(startDate);
-    startDay.setHours(0, 0, 0, 0);
-    if (now < startDay) return false;
+    const nowDateKey = nowClock.year * 10000 + nowClock.month * 100 + nowClock.day;
+    const startDateKey = startClock.year * 10000 + startClock.month * 100 + startClock.day;
+    if (nowDateKey < startDateKey) return false;
 
-    const dayOfWeek = now.getDay();
     if (recurrence === "weekly") {
         const days = Array.isArray(data.daysOfWeek) ? (data.daysOfWeek as number[]) : [];
-        if (!days.includes(dayOfWeek)) return false;
+        if (!days.includes(nowClock.dayOfWeek)) return false;
     } else if (recurrence === "weekdays") {
-        if (dayOfWeek === 0 || dayOfWeek === 6) return false;
+        if (nowClock.dayOfWeek === 0 || nowClock.dayOfWeek === 6) return false;
     }
 
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-    const startMinutes = startDate.getHours() * 60 + startDate.getMinutes();
-    const endMinutes = endDate.getHours() * 60 + endDate.getMinutes();
-
-    if (endMinutes >= startMinutes) {
-        return currentMinutes >= startMinutes && currentMinutes <= endMinutes;
+    if (endClock.minutesOfDay >= startClock.minutesOfDay) {
+        return nowClock.minutesOfDay >= startClock.minutesOfDay && nowClock.minutesOfDay <= endClock.minutesOfDay;
     } else {
-        return currentMinutes >= startMinutes || currentMinutes <= endMinutes;
+        return nowClock.minutesOfDay >= startClock.minutesOfDay || nowClock.minutesOfDay <= endClock.minutesOfDay;
     }
+}
+
+export function selectActiveEventDoc(
+    docs: QueryDocumentSnapshot[],
+    now: Date = new Date(),
+    timeZone?: string
+): QueryDocumentSnapshot | null {
+    const active = docs.filter((d) => !d.data().isDeleted && isEventCurrentlyActive(d.data(), now, timeZone));
+    if (active.length === 0) return null;
+    if (active.length === 1) return active[0];
+
+    active.sort((a, b) => {
+        const aData = a.data();
+        const bData = b.data();
+        const aOneTime = ((aData.recurrence as string) || "none") === "none" ? 1 : 0;
+        const bOneTime = ((bData.recurrence as string) || "none") === "none" ? 1 : 0;
+        if (aOneTime !== bOneTime) return bOneTime - aOneTime;
+        const aUpdated = toTimestampMs(aData.updatedAt ?? aData.createdAt ?? aData.start);
+        const bUpdated = toTimestampMs(bData.updatedAt ?? bData.createdAt ?? bData.start);
+        return bUpdated - aUpdated;
+    });
+
+    return active[0];
 }
 
 // GET /tenants/:tenantId/events - List events
